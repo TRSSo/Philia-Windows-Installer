@@ -2,6 +2,8 @@
 # usage: ./create-sfx.sh pkgdir pkgname installer.exe
 set -e
 
+geturl(){ curl -fL --retry 3 --connect-timeout 5 "$@";}
+
 INPUT="$(realpath "$1")"
 PKGNAME="$2"
 OUTPUT="$(realpath "$3")"
@@ -10,12 +12,12 @@ DIR="$PWD"
 
 # Download and extract https://github.com/mcmilk/7-Zip-zstd
 URL="https://github.com/mcmilk/7-Zip-zstd/releases/download"
-CHECKSUM="22dc4608d911d7c831437b969db66a42d0477cd3f5d93987cae9f59774857fc1"
-NAME="7z26.02-zstd-x64"
+CHECKSUM="430e398037520a52a35dedf45472eb3ea62073b7bf53bfdd37d2b663f50f5530"
+NAME="7z26.05-zstd-x64"
 mkdir -p _cache
 BASE="_cache/$NAME"
 if [ ! -f "$BASE.exe" ]; then
-  curl --fail -L "$URL/v26.02-v1.5.7-R2/$NAME.exe" -o "$BASE.exe"
+  geturl "$URL/v26.05-v1.5.7-R1/$NAME.exe" -o "$BASE.exe"
 fi
 echo "$CHECKSUM $BASE.exe" | sha256sum --quiet --check
 7z e -o"$BASE" "_cache/$NAME.exe"
@@ -26,7 +28,7 @@ CHECKSUM="b3a748d6863d5f34a927d1a2bc562afc916780498cc8cbe559848b8bd1087e28"
 NAME="Sfx-Setup-x64"
 BASE="_cache/$NAME"
 if [ ! -f "$BASE.7z" ]; then
-  curl --fail -L "$URL/v25.01-v1.5.7-R3/$NAME.7z" -o "$BASE.7z"
+  geturl "$URL/v25.01-v1.5.7-R3/$NAME.7z" -o "$BASE.7z"
 fi
 echo "$CHECKSUM $BASE.7z" | sha256sum --quiet --check
 7z x -o"$BASE" "$BASE.7z"
@@ -46,4 +48,4 @@ ExecuteFile="powershell.exe"
 ExecuteParameters="-NoProfile -ExecutionPolicy Bypass -File .\install.ps1"
 ;!@InstallEnd@!
 EOF
-rm -rf 7z.{exe,dll} "$TEMP" "$PKGNAME" "$BASE"
+rm -rf _cache 7z.{exe,dll} "$TEMP" "$PKGNAME" "$BASE"
