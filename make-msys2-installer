@@ -9,6 +9,11 @@ _newmsysbase="${_build}/newmsys"
 _newmsys="${_newmsysbase}/msys64"
 _pkgname="Philia"
 
+create_win_appimg() {
+  echo "[Creating WinAppImg...]"
+  "${_thisdir}/create-win-appimg.sh" "${_newmsys}" "${_thisdir}/${_pkgname}-${_date}.win-appimg.exe"
+}
+
 create_chroot_system() {
   echo "[Creating chroot system...]"
   rm -Rf "${_newmsysbase}" && mkdir -p "${_newmsys}"
@@ -40,6 +45,7 @@ main() {
 
   create_chroot_system
   create_sfx
+  create_win_appimg
   create_win_appimg
 }
 
