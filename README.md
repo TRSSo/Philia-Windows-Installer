@@ -1,5 +1,5 @@
 # Philia Windows Installer
 
-## Nightly build
+## 发布页
 
-https://github.com/TRSSo/Philia-Windows-Installer/releases/tag/nightly
+https://github.com/TRSSo/Philia-Windows-Installer/releases

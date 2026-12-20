@@ -15,7 +15,46 @@ permissions:
   contents: write
 
 jobs:
+  build-runner:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: runner
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: clippy, rustfmt
+      - uses: actions-rust-lang/rustfmt@v1
+        with:
+          manifest-path: runner/Cargo.toml
+
+      - uses: giraffate/clippy-action@v1
+        with:
+          reporter: github-pr-review
+          filter_mode: nofilter
+          fail_on_error: true
+          clippy_flags: >-
+            -r --all-features
+            --all-targets
+            --
+            -D warnings
+
+      - run: cargo test -r --all-features
+      - run: cargo build -r --all-features
+
+      - name: Upload Runner
+        uses: actions/upload-artifact@v7
+        with:
+          name: runner
+          path: runner/target/release/runner.exe
+          if-no-files-found: error
+
   build-installer:
+    needs: build-runner
+    outputs:
+      release-tag: ${{ steps.set_env.outputs.RELEASE_TAG }}
+      file-name: ${{ steps.set_env.outputs.FILE_NAME }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -34,6 +73,12 @@ jobs:
         with:
           msystem: ${{ matrix.msystem }}
           update: true
+
+      - name: Download Runner
+        uses: actions/download-artifact@v8
+        with:
+          name: runner
+          path: runner/target/release
 
       - name: Build Installer
         shell: msys2 {0}
@@ -61,7 +106,7 @@ jobs:
           FILE_NAME: ${{ steps.set_env.outputs.FILE_NAME }}
         run: |
           mv Philia-*.sfx.exe "Philia-$env:FILE_NAME.sfx.exe"
-          mv Philia-*.tar.zst "Philia-$env:FILE_NAME.tar.zst"
+          mv Philia-*.win-appimg.exe "Philia-$env:FILE_NAME.win-appimg.exe"
           sha512sum.exe Philia-* | tee.exe Philia-sha512sum.txt
 
       - name: Upload Results
@@ -69,12 +114,59 @@ jobs:
         with:
           name: Philia-${{ steps.set_env.outputs.FILE_NAME }}
           path: Philia-*
+          if-no-files-found: error
+
+  test-installers:
+    needs: build-installer
+    runs-on: windows-latest
+    timeout-minutes: 24
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [sfx, win-appimg]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download built installers
+        uses: actions/download-artifact@v8
+        with:
+          name: Philia-${{ needs.build-installer.outputs.file-name }}
+          path: installers
+
+      - name: Install and launch Philia
+        shell: powershell
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          $packages = @(Get-ChildItem -LiteralPath installers -File -Filter "Philia-*.${env:KIND}.exe")
+          if ($packages.Count -ne 1) {
+            throw "Expected one $env:KIND installer, found $($packages.Count)"
+          }
+          .\test\installer-smoke.ps1 -Kind $env:KIND -Package $packages[0].FullName
+
+  publish-release:
+    needs: [build-installer, test-installers]
+    if: needs.build-installer.outputs.release-tag != ''
+    runs-on: windows-latest
+    steps:
+      - name: Download tested installers
+        uses: actions/download-artifact@v8
+        with:
+          name: Philia-${{ needs.build-installer.outputs.file-name }}
+          path: installers
 
       - name: Upload to Release
-        if: steps.set_env.outputs.RELEASE_TAG != ''
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ steps.set_env.outputs.RELEASE_TAG }}
+          TAG_NAME: ${{ needs.build-installer.outputs.release-tag }}
+        working-directory: installers
         run: |
-          gh release upload "$env:TAG_NAME" Philia-* --clobber || `
-          gh release create "$env:TAG_NAME" Philia-* --title "$env:TAG_NAME"
+          $files = @(Get-ChildItem -File -Filter 'Philia-*' | ForEach-Object Name)
+          gh release upload "$env:TAG_NAME" @files --repo "$env:GITHUB_REPOSITORY" --clobber
+          if ($LASTEXITCODE -ne 0) {
+            gh release create "$env:TAG_NAME" @files --repo "$env:GITHUB_REPOSITORY" --title "$env:TAG_NAME"
+          }
