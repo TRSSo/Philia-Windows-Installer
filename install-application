@@ -6,7 +6,7 @@ mktmp(){
   rm -rf "$TMP"
   mkdir -p "$TMP"
 }
-geturl(){ curl -L --retry 2 --connect-timeout 5 "$@";}
+geturl(){ curl -fL --retry 3 --connect-timeout 5 "$@";}
 git_clone() {
   rm -rf "$2"
   git clone --depth 1 --single-branch "$@"
@@ -22,7 +22,7 @@ mkdir win
 
 mktmp
 GETVER="$(geturl "https://nodejs.org/dist/index.tab"|sed -n 2p|cut -f1)"
-geturl "https://nodejs.org/dist/$GETVER/node-$GETVER-win-x64.zip">"$TMP/node.zip"
+geturl "https://nodejs.org/dist/$GETVER/node-$GETVER-win-x64.zip" -o "$TMP/node.zip"
 unzip -qo "$TMP/node.zip" -d "$TMP"
 mv -vf "$TMP/"*/ win/node
 mkpath /win/node
@@ -42,7 +42,13 @@ cat > etc/profile.d/WinPATH.sh << 'EOF'
 PATH="$(</win/PATH)$PATH"
 EOF
 
-cat > etc/post-install/99.post << 'EOF'
-pacman -Syu --needed --noconfirm fish mingw-w64-ucrt-x86_64-{git,fastfetch}
-rm -f /etc/post-install/99.post
+cat > etc/post-install/00.post << 'EOF'
+update-ca-trust
+EOF
+
+cat > etc/profile.d/999.sh << 'EOF'
+for i in {1..3}; do
+  pacman -Syu --needed --noconfirm fish mingw-w64-ucrt-x86_64-{git,fastfetch} && break
+done || exit
+rm -f /etc/profile.d/999.sh
 EOF
