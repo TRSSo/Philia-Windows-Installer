@@ -99,7 +99,9 @@ function Assert-Install([string]$Directory) {
   foreach ($entry in @('package.json','lib\\bin\\tui.js','node_modules\\.pnpm')) {
     if (!(Test-Path -LiteralPath (Join-Path $Directory $entry))) { throw "Missing installed entry: $entry" }
   }
-  Write-Host "Verified installed files and pnpm dependencies"
+  $manifest = Get-Content -Raw -LiteralPath (Join-Path $Directory 'package.json') | ConvertFrom-Json
+  if ($manifest.name -ne 'philia') { throw "The installed package is not Philia" }
+  Write-Host "Verified installed files and pnpm dependencies for $($manifest.name) $($manifest.version)"
 }
 
 $packagePath = (Resolve-Path -LiteralPath $Package).Path
