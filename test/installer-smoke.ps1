@@ -206,7 +206,7 @@ try {
         $cleanup = Start-Process -FilePath taskkill.exe -ArgumentList "/PID $pid /T /F" -Wait -PassThru -WindowStyle Hidden
         Write-Host "Cleanup PID $pid (exit $($cleanup.ExitCode))"
       }
-    } catch { Write-Warning "Cleanup PID $pid: $_" }
+    } catch { Write-Warning "Cleanup PID ${pid}: $_" }
   }
   foreach ($process in $launched) {
     try {
