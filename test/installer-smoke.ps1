@@ -107,6 +107,7 @@ $work = Join-Path $env:RUNNER_TEMP "PhiliaSmoke-$([guid]::NewGuid().ToString('N'
 $null = New-Item -ItemType Directory -Path $work
 $launched = New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
 $nodePid = $null
+$mountPid = $null
 try {
   Write-Host "Windows session $((Get-Process -Id $PID).SessionId); testing $Kind in $work"
     Start-Package
@@ -173,7 +174,8 @@ try {
         Where-Object { $_.CommandLine -like "*$packagePath*" } |
         Select-Object -First 1
     }
-    Write-Host "DwarFS mount PID $($mount.ProcessId)"
+    $mountPid = $mount.ProcessId
+    Write-Host "DwarFS mount PID $mountPid"
   }
   Write-Host "PASS ${Kind}: Philia TUI Node PID $nodePid, $appDir"
   if ($env:GITHUB_STEP_SUMMARY) {
@@ -195,12 +197,24 @@ try {
   } | Format-Table ProcessId, ParentProcessId, Name, CommandLine -AutoSize | Out-String -Width 500 | Write-Host
   throw
 } finally {
-  if ($nodePid) {
-    try { & taskkill.exe /PID $nodePid /T /F 2>&1 | Out-Host } catch {}
+  # WinAppImg 启动后宿主进程可能已经退出，但 DwarFS 子进程仍在；优先按 PID 清理挂载。
+  foreach ($pid in @($mountPid, $nodePid)) {
+    if (!$pid) { continue }
+    try {
+      $target = Get-Process -Id $pid -ErrorAction SilentlyContinue
+      if ($target) {
+        $cleanup = Start-Process -FilePath taskkill.exe -ArgumentList "/PID $pid /T /F" -Wait -PassThru -WindowStyle Hidden
+        Write-Host "Cleanup PID $pid (exit $($cleanup.ExitCode))"
+      }
+    } catch { Write-Warning "Cleanup PID $pid: $_" }
   }
   foreach ($process in $launched) {
-    if (!$process.HasExited) {
-      try { & taskkill.exe /PID $process.Id /T /F 2>&1 | Out-Host } catch { Write-Warning "Cleanup: $_" }
-    }
+    try {
+      if (!$process.HasExited) {
+        $cleanup = Start-Process -FilePath taskkill.exe -ArgumentList "/PID $($process.Id) /T /F" -Wait -PassThru -WindowStyle Hidden
+        Write-Host "Cleanup package PID $($process.Id) (exit $($cleanup.ExitCode))"
+      }
+    } catch { Write-Warning "Cleanup package PID $($process.Id): $_" }
   }
+  $global:LASTEXITCODE = 0
 }
