@@ -198,15 +198,15 @@ try {
   throw
 } finally {
   # WinAppImg 启动后宿主进程可能已经退出，但 DwarFS 子进程仍在；优先按 PID 清理挂载。
-  foreach ($pid in @($mountPid, $nodePid)) {
-    if (!$pid) { continue }
+  foreach ($processId in @($mountPid, $nodePid)) {
+    if (!$processId) { continue }
     try {
-      $target = Get-Process -Id $pid -ErrorAction SilentlyContinue
+      $target = Get-Process -Id $processId -ErrorAction SilentlyContinue
       if ($target) {
-        $cleanup = Start-Process -FilePath taskkill.exe -ArgumentList "/PID $pid /T /F" -Wait -PassThru -WindowStyle Hidden
-        Write-Host "Cleanup PID $pid (exit $($cleanup.ExitCode))"
+        $cleanup = Start-Process -FilePath taskkill.exe -ArgumentList "/PID $processId /T /F" -Wait -PassThru -WindowStyle Hidden
+        Write-Host "Cleanup PID $processId (exit $($cleanup.ExitCode))"
       }
-    } catch { Write-Warning "Cleanup PID ${pid}: $_" }
+    } catch { Write-Warning "Cleanup PID ${processId}: $_" }
   }
   foreach ($process in $launched) {
     try {
