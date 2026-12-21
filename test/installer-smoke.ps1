@@ -96,7 +96,7 @@ function Test-RunningTui([int]$Seconds) {
   }
 }
 function Assert-Install([string]$Directory) {
-  foreach ($entry in @('package.json','app.js','node_modules\.pnpm')) {
+  foreach ($entry in @('package.json','lib\\bin\\tui.js','node_modules\\.pnpm')) {
     if (!(Test-Path -LiteralPath (Join-Path $Directory $entry))) { throw "Missing installed entry: $entry" }
   }
   Write-Host "Verified installed files and pnpm dependencies"
