@@ -281,7 +281,7 @@ $InstallButton.Add_Click({
     $ProgressBar.Value = 70
     $ProgressForm.Refresh()
     if ($SelectedURL) {
-      $Msys2Command = """git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia /app && cd /app && pnpm i"""
+      $Msys2Command = """git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia /app && (git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia-WebUI /app/plugin/Philia-WebUI || rm -rf /app/plugin/Philia-WebUI) && cd /app && pnpm i"""
     }
     & (Join-Path $DestinationPath "msys2_shell.cmd") -defterm -here -no-start -ucrt64 -c $Msys2Command | Write-Host
     if ($LASTEXITCODE -ne 0) {
@@ -301,6 +301,13 @@ $InstallButton.Add_Click({
     [Shortcut]::Save($File, (Join-Path $DestinationPath "tui.cmd"), $null, $null)
     $UninstallCommand += "&del /f /s /q ""$File"""
     Copy-Item -Path $File -Destination $StartMenu
+
+    if (Test-Path (Join-Path $DestinationPath "webui.cmd")) {
+      $WebUiLink = Join-Path $Desktop ($DestinationName + " WebUI.lnk")
+      [Shortcut]::Save($WebUiLink, (Join-Path $DestinationPath "webui.cmd"), $null, $null)
+      $UninstallCommand += " ""$WebUiLink"""
+      Copy-Item -Path $WebUiLink -Destination $StartMenu
+    }
 
     $File = Join-Path $Desktop ($DestinationName + " 命令行.lnk")
     [Shortcut]::Save($File, (Join-Path $DestinationPath "msys2_shell.cmd"),

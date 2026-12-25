@@ -97,7 +97,7 @@ fn install(exe_dir: &Path, app_dir: &Path) -> bool {
     let Some(idx) = src else { return false }; // 取消选择 → 放弃安装
 
     let script = format!(
-      "git clone --depth 1 -b \"{BRANCH}\" \"{}/{OWNER}/{APP}\" \"{APP}\" && cd \"{APP}\" && pnpm i && exit; CODE=$?; echo -n \"安装失败！按回车键退出...\"; read; exit $CODE",
+      "git clone --depth 1 -b \"{BRANCH}\" \"{0}/{OWNER}/{APP}\" \"{APP}\" && (git clone --depth 1 -b \"{BRANCH}\" \"{0}/{OWNER}/Philia-WebUI\" \"{APP}/plugin/Philia-WebUI\" || rm -rf \"{APP}/plugin/Philia-WebUI\") && cd \"{APP}\" && pnpm i && exit; CODE=$?; echo -n \"安装失败！按回车键退出...\"; read; exit $CODE",
       REPOS[idx],
     );
     let err = match run_msys2_shell(exe_dir, &script) {
