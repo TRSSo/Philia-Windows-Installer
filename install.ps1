@@ -1,4 +1,4 @@
-﻿# --------------------------------------------------------
+# --------------------------------------------------------
 # 1. 定义要移动的已解压程序文件夹
 # 注意：你需要将这个脚本和你的程序文件夹放在同一个目录下
 # --------------------------------------------------------
@@ -281,11 +281,93 @@ $InstallButton.Add_Click({
     $ProgressBar.Value = 70
     $ProgressForm.Refresh()
     if ($SelectedURL) {
-      $Msys2Command = """git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia /app && (git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia-WebUI /app/plugin/Philia-WebUI || rm -rf /app/plugin/Philia-WebUI) && cd /app && pnpm i"""
+      $Mirrors = @($SelectedURL, "github.com", "gitee.com") | Select-Object -Unique
+      $MirrorArgs = ($Mirrors | ForEach-Object { "'$_'" }) -join " "
+      $Msys2Command = """set -e
+clone_with_fallback() {
+  local repo=\$1 dest=\$2 branch=\$3
+  local ok=0
+  for host in $MirrorArgs; do
+    echo ""尝试从 https://\${host}/TRSSo/\${repo} 克隆 (分支: \${branch})...""
+    if git clone --depth 1 -b ""\$branch"" ""https://\${host}/TRSSo/\${repo}"" ""\$dest""; then
+      ok=1
+      break
+    fi
+    rm -rf ""\$dest""
+  done
+  [ ""\$ok"" -eq 1 ]
+}
+clone_with_fallback Philia /app lib
+if ! clone_with_fallback Philia-WebUI /app/plugin/Philia-WebUI lib; then
+  echo ""警告: 所有镜像均无法克隆 Philia-WebUI，已保留错误日志。可稍后在 TUI 插件管理中重试安装。"" >&2
+  mkdir -p /app/Log
+  echo ""[\$(date -Iseconds)] Philia-WebUI clone failed on mirrors: $MirrorArgs"" >> /app/Log/install.log
+fi
+cd /app && pnpm i"""
     }
     & (Join-Path $DestinationPath "msys2_shell.cmd") -defterm -here -no-start -ucrt64 -c $Msys2Command | Write-Host
     if ($LASTEXITCODE -ne 0) {
       throw "安装错误 ($LASTEXITCODE) 请检查控制台"
+    }
+
+    # 可选: 自动初始化托管 WebUI 默认配置 (Project/App/WebUI/config.yml)
+    $BootstrapWebUi = [System.Windows.Forms.MessageBox]::Show(
+      "是否自动生成托管 WebUI 默认配置 (Project/App/WebUI/config.yml)？`n可在安装完成后通过 WebUI 快捷方式直接访问并修改访问令牌。",
+      "初始化 WebUI 配置",
+      [System.Windows.Forms.MessageBoxButtons]::YesNo,
+      [System.Windows.Forms.MessageBoxIcon]::Question
+    )
+    if ($BootstrapWebUi -eq [System.Windows.Forms.DialogResult]::Yes) {
+      $WebUiConfigDir = Join-Path $DestinationPath "app\Project\App\WebUI"
+      $WebUiConfigPath = Join-Path $WebUiConfigDir "config.yml"
+      if (-not (Test-Path $WebUiConfigPath)) {
+        New-Item -Path $WebUiConfigDir -ItemType Directory -Force | Out-Null
+        $TokenBytes = New-Object byte[] 16
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($TokenBytes)
+        $RandomToken = -join ($TokenBytes | ForEach-Object { $_.ToString("x2") })
+        @"
+id: webui
+name: Philia WebUI
+host: 127.0.0.1
+port: 9500
+token: $RandomToken
+trust_proxy: false
+auto_restart: true
+"@ | Set-Content -Path $WebUiConfigPath -Encoding UTF8
+        Write-Host "已生成 WebUI 配置: $WebUiConfigPath"
+      } else {
+        Write-Host "已存在 WebUI 配置，跳过覆盖: $WebUiConfigPath"
+      }
+    }
+
+    # 可选: 下载 philia-rs Windows x64 预编译二进制
+    $DownloadRs = [System.Windows.Forms.MessageBox]::Show(
+      "是否同时下载 Rust 原生运行时 philia-rs (windows-x64) 到安装目录？",
+      "下载 philia-rs（可选）",
+      [System.Windows.Forms.MessageBoxButtons]::YesNo,
+      [System.Windows.Forms.MessageBoxIcon]::Question
+    )
+    if ($DownloadRs -eq [System.Windows.Forms.DialogResult]::Yes) {
+      $RsDest = Join-Path $DestinationPath "philia-rs.exe"
+      $RsUrls = @(
+        "https://github.com/TRSSo/philia-rs/releases/latest/download/philia-rs-windows-x64.exe",
+        "https://gitcode.com/TRSSo/philia-rs/releases/latest/download/philia-rs-windows-x64.exe"
+      )
+      $RsOk = $false
+      foreach ($url in $RsUrls) {
+        try {
+          Write-Host "正在下载: $url"
+          Invoke-WebRequest -Uri $url -OutFile $RsDest -TimeoutSec 60 -UseBasicParsing
+          $RsOk = $true
+          Write-Host "philia-rs 已保存至: $RsDest"
+          break
+        } catch {
+          Write-Host "下载失败 ($url): $($_.Exception.Message)"
+        }
+      }
+      if (-not $RsOk) {
+        Write-Host -Foreground Yellow "警告: 未能自动下载 philia-rs.exe，可稍后前往 Releases 页面手动下载。"
+      }
     }
 
     $StatusLabel.Text = "正在创建快捷方式..."
