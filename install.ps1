@@ -1,4 +1,4 @@
-# --------------------------------------------------------
+﻿# --------------------------------------------------------
 # 1. 定义要移动的已解压程序文件夹
 # 注意：你需要将这个脚本和你的程序文件夹放在同一个目录下
 # --------------------------------------------------------
@@ -63,7 +63,7 @@ public static class Shortcut {
 function Show-SourceSelectionDialog {
   $SourceForm = New-Object System.Windows.Forms.Form
   $SourceForm.Text = "安装项目 - 请选择安装源"
-  $SourceForm.Size = New-Object System.Drawing.Size(350, 250)
+  $SourceForm.Size = New-Object System.Drawing.Size(360, 315)
   $SourceForm.StartPosition = "CenterScreen"
   $SourceForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
   $SourceForm.MaximizeBox = $false
@@ -101,15 +101,33 @@ function Show-SourceSelectionDialog {
   # 默认选择 Gitee
   $RadioButtons[1].Checked = $true
 
+  $WebUiCheckBox = New-Object System.Windows.Forms.CheckBox
+  $WebUiCheckBox.Text = "初始化托管 WebUI 默认配置"
+  $WebUiCheckBox.Checked = $true
+  $WebUiCheckBox.Location = New-Object System.Drawing.Point(24, 168)
+  $WebUiCheckBox.AutoSize = $true
+  $SourceForm.Controls.Add($WebUiCheckBox)
+
+  $PhiliaRsCheckBox = New-Object System.Windows.Forms.CheckBox
+  $PhiliaRsCheckBox.Text = "同时下载 philia-rs 原生运行时（可选）"
+  $PhiliaRsCheckBox.Checked = $false
+  $PhiliaRsCheckBox.Location = New-Object System.Drawing.Point(24, 194)
+  $PhiliaRsCheckBox.AutoSize = $true
+  $SourceForm.Controls.Add($PhiliaRsCheckBox)
+
   # 确认按钮
   $OkButton = New-Object System.Windows.Forms.Button
   $OkButton.Text = "确认"
-  $OkButton.Location = New-Object System.Drawing.Point(165, 170)
+  $OkButton.Location = New-Object System.Drawing.Point(175, 232)
   $OkButton.Size = New-Object System.Drawing.Size(75, 30)
   $OkButton.Add_Click({
     foreach ($RB in $RadioButtons) {
       if ($RB.Checked) {
-        $SourceForm.Tag = $RB.Tag
+        $SourceForm.Tag = @{
+          Url = $RB.Tag
+          BootstrapWebUi = $WebUiCheckBox.Checked
+          DownloadPhiliaRs = $PhiliaRsCheckBox.Checked
+        }
         break
       }
     }
@@ -120,7 +138,7 @@ function Show-SourceSelectionDialog {
   # 取消按钮
   $CancelButton = New-Object System.Windows.Forms.Button
   $CancelButton.Text = "取消"
-  $CancelButton.Location = New-Object System.Drawing.Point(245, 170)
+  $CancelButton.Location = New-Object System.Drawing.Point(255, 232)
   $CancelButton.Size = New-Object System.Drawing.Size(75, 30)
   $CancelButton.Add_Click({
     $SourceForm.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
@@ -215,12 +233,18 @@ $InstallButton.Add_Click({
     }
   }
 
-  # 选择仓库源
+  # 选择仓库源与附加选项
+  $SelectedURL = $null
+  $BootstrapWebUi = $false
+  $DownloadPhiliaRs = $false
   if ($KeepDataResult -ne [System.Windows.Forms.DialogResult]::Yes) {
-    $SelectedURL = Show-SourceSelectionDialog
-    if (-not $SelectedURL) {
+    $SourceChoice = Show-SourceSelectionDialog
+    if (-not $SourceChoice -or -not $SourceChoice.Url) {
       return
     }
+    $SelectedURL = $SourceChoice.Url
+    $BootstrapWebUi = [bool]$SourceChoice.BootstrapWebUi
+    $DownloadPhiliaRs = [bool]$SourceChoice.DownloadPhiliaRs
   }
 
   # 显示进度条窗体
@@ -282,72 +306,92 @@ $InstallButton.Add_Click({
     $ProgressForm.Refresh()
     if ($SelectedURL) {
       $Mirrors = @($SelectedURL, "github.com", "gitee.com") | Select-Object -Unique
-      $MirrorArgs = ($Mirrors | ForEach-Object { "'$_'" }) -join " "
-      $Msys2Command = """set -e
+      $MirrorList = ($Mirrors | ForEach-Object { "'$_'" }) -join " "
+      $BashTemplate = @'
+#!/usr/bin/env bash
+set -e
+MIRRORS=(__MIRRORS__)
 clone_with_fallback() {
-  local repo=\$1 dest=\$2 branch=\$3
-  local ok=0
-  for host in $MirrorArgs; do
-    echo ""尝试从 https://\${host}/TRSSo/\${repo} 克隆 (分支: \${branch})...""
-    if git clone --depth 1 -b ""\$branch"" ""https://\${host}/TRSSo/\${repo}"" ""\$dest""; then
-      ok=1
-      break
+  local repo="$1"
+  local dest="$2"
+  local branch="$3"
+  local tmp_dest="${dest}.cloning"
+  for host in "${MIRRORS[@]}"; do
+    echo "尝试从 https://${host}/TRSSo/${repo} 克隆 (分支: ${branch})..."
+    rm -rf "$tmp_dest"
+    if git clone --depth 1 -b "$branch" "https://${host}/TRSSo/${repo}" "$tmp_dest"; then
+      rm -rf "$dest"
+      mkdir -p "$(dirname "$dest")"
+      mv "$tmp_dest" "$dest"
+      return 0
     fi
-    rm -rf ""\$dest""
+    rm -rf "$tmp_dest"
   done
-  [ ""\$ok"" -eq 1 ]
+  return 1
 }
 clone_with_fallback Philia /app lib
 if ! clone_with_fallback Philia-WebUI /app/plugin/Philia-WebUI lib; then
-  echo ""警告: 所有镜像均无法克隆 Philia-WebUI，已保留错误日志。可稍后在 TUI 插件管理中重试安装。"" >&2
+  echo "警告: 所有镜像均无法克隆 Philia-WebUI，已保留现有目录并记录日志。" >&2
   mkdir -p /app/Log
-  echo ""[\$(date -Iseconds)] Philia-WebUI clone failed on mirrors: $MirrorArgs"" >> /app/Log/install.log
+  echo "[$(date -Iseconds)] Philia-WebUI clone failed on mirrors: ${MIRRORS[*]}" >> /app/Log/install.log
 fi
-cd /app && pnpm i"""
-    }
-    & (Join-Path $DestinationPath "msys2_shell.cmd") -defterm -here -no-start -ucrt64 -c $Msys2Command | Write-Host
-    if ($LASTEXITCODE -ne 0) {
-      throw "安装错误 ($LASTEXITCODE) 请检查控制台"
+cd /app
+pnpm i
+'@
+      $BashScript = $BashTemplate.Replace("__MIRRORS__", $MirrorList).Replace("`r`n", "`n")
+      $WinScriptDir = Join-Path $DestinationPath "win"
+      New-Item -Path $WinScriptDir -ItemType Directory -Force | Out-Null
+      $InstallScriptPath = Join-Path $WinScriptDir "philia-install.sh"
+      [System.IO.File]::WriteAllText($InstallScriptPath, $BashScript, (New-Object System.Text.UTF8Encoding($false)))
+      $Msys2Command = '"bash /win/philia-install.sh"'
+      try {
+        & (Join-Path $DestinationPath "msys2_shell.cmd") -defterm -here -no-start -ucrt64 -c $Msys2Command | Write-Host
+        $InstallExitCode = $LASTEXITCODE
+      } finally {
+        Remove-Item -LiteralPath $InstallScriptPath -Force -ErrorAction SilentlyContinue
+      }
+      if ($InstallExitCode -ne 0) {
+        throw "安装错误 ($InstallExitCode) 请检查控制台"
+      }
+    } else {
+      & (Join-Path $DestinationPath "msys2_shell.cmd") -defterm -here -no-start -ucrt64 -c $Msys2Command | Write-Host
+      if ($LASTEXITCODE -ne 0) {
+        throw "安装错误 ($LASTEXITCODE) 请检查控制台"
+      }
     }
 
-    # 可选: 自动初始化托管 WebUI 默认配置 (Project/App/WebUI/config.yml)
-    $BootstrapWebUi = [System.Windows.Forms.MessageBox]::Show(
-      "是否自动生成托管 WebUI 默认配置 (Project/App/WebUI/config.yml)？`n可在安装完成后通过 WebUI 快捷方式直接访问并修改访问令牌。",
-      "初始化 WebUI 配置",
-      [System.Windows.Forms.MessageBoxButtons]::YesNo,
-      [System.Windows.Forms.MessageBoxIcon]::Question
-    )
-    if ($BootstrapWebUi -eq [System.Windows.Forms.DialogResult]::Yes) {
+    if ($BootstrapWebUi -and (Test-Path (Join-Path $DestinationPath "app\plugin\Philia-WebUI\package.json"))) {
       $WebUiConfigDir = Join-Path $DestinationPath "app\Project\App\WebUI"
       $WebUiConfigPath = Join-Path $WebUiConfigDir "config.yml"
       if (-not (Test-Path $WebUiConfigPath)) {
         New-Item -Path $WebUiConfigDir -ItemType Directory -Force | Out-Null
         $TokenBytes = New-Object byte[] 16
-        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($TokenBytes)
+        $Rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+        try {
+          $Rng.GetBytes($TokenBytes)
+        } finally {
+          if ($Rng -is [System.IDisposable]) { $Rng.Dispose() }
+        }
         $RandomToken = -join ($TokenBytes | ForEach-Object { $_.ToString("x2") })
-        @"
-id: webui
-name: Philia WebUI
-host: 127.0.0.1
-port: 9500
-token: $RandomToken
-trust_proxy: false
-auto_restart: true
-"@ | Set-Content -Path $WebUiConfigPath -Encoding UTF8
-        Write-Host "已生成 WebUI 配置: $WebUiConfigPath"
-      } else {
-        Write-Host "已存在 WebUI 配置，跳过覆盖: $WebUiConfigPath"
+        $WebUiYaml = @(
+          "id: 01JWEBUI000000000000000000",
+          "name: Philia-WebUI",
+          "host: 127.0.0.1",
+          "port: 2530",
+          "access_token: $RandomToken",
+          "trust_proxy: false",
+          "auto_restart: true",
+          ""
+        ) -join "`n"
+        [System.IO.File]::WriteAllText($WebUiConfigPath, $WebUiYaml, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host "已生成托管 WebUI 配置: $WebUiConfigPath"
       }
     }
 
-    # 可选: 下载 philia-rs Windows x64 预编译二进制
-    $DownloadRs = [System.Windows.Forms.MessageBox]::Show(
-      "是否同时下载 Rust 原生运行时 philia-rs (windows-x64) 到安装目录？",
-      "下载 philia-rs（可选）",
-      [System.Windows.Forms.MessageBoxButtons]::YesNo,
-      [System.Windows.Forms.MessageBoxIcon]::Question
-    )
-    if ($DownloadRs -eq [System.Windows.Forms.DialogResult]::Yes) {
+    if ($DownloadPhiliaRs) {
+      $StatusLabel.Text = "正在下载 philia-rs..."
+      $ProgressBar.Value = 82
+      $ProgressForm.Refresh()
       $RsDest = Join-Path $DestinationPath "philia-rs.exe"
       $RsUrls = @(
         "https://github.com/TRSSo/philia-rs/releases/latest/download/philia-rs-windows-x64.exe",

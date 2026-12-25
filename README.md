@@ -5,7 +5,7 @@
 ## 主要特性
 
 - **多镜像自动回退**：克隆 `Philia` 与 `Philia-WebUI` 时按所选镜像优先级在 GitHub / Gitee 间自动回退；若所有镜像均无法克隆 `Philia-WebUI`，会记录错误日志至 `app/Log/install.log` 并提示用户在 TUI 插件管理中重试，而不再静默删除目录。
-- **可选 WebUI 默认配置引导**：安装完成后可一键生成 `app/Project/App/WebUI/config.yml`，自动填充随机访问令牌（`token`）及安全默认值（`host: 127.0.0.1`、`port: 9500`、`trust_proxy: false`、`auto_restart: true`），不会覆盖已有配置。
+- **可选 WebUI 默认配置引导**：安装完成后可一键生成 `app/Project/App/WebUI/config.yml`，自动填充随机访问令牌（`token`）及安全默认值（`host: 127.0.0.1`、`port: 2530`、`trust_proxy: false`、`auto_restart: true`），不会覆盖已有配置。
 - **可选 `philia-rs` 下载助手**：支持可选从 GitHub / GitCode Releases 下载最新的 `philia-rs-windows-x64.exe` 至安装目录。
 - **保留数据重装**：覆盖安装时可选择保留 `app/` 目录下的项目数据与配置。
 - **快捷方式集成**：自动创建桌面与开始菜单的 TUI、WebUI（如存在 `webui.cmd`）、命令行及卸载快捷方式。
