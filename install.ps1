@@ -63,7 +63,7 @@ public static class Shortcut {
 function Show-SourceSelectionDialog {
   $SourceForm = New-Object System.Windows.Forms.Form
   $SourceForm.Text = "安装项目 - 请选择安装源"
-  $SourceForm.Size = New-Object System.Drawing.Size(350, 250)
+  $SourceForm.Size = New-Object System.Drawing.Size(360, 315)
   $SourceForm.StartPosition = "CenterScreen"
   $SourceForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
   $SourceForm.MaximizeBox = $false
@@ -101,15 +101,33 @@ function Show-SourceSelectionDialog {
   # 默认选择 Gitee
   $RadioButtons[1].Checked = $true
 
+  $WebUiCheckBox = New-Object System.Windows.Forms.CheckBox
+  $WebUiCheckBox.Text = "初始化托管 WebUI 默认配置"
+  $WebUiCheckBox.Checked = $true
+  $WebUiCheckBox.Location = New-Object System.Drawing.Point(24, 168)
+  $WebUiCheckBox.AutoSize = $true
+  $SourceForm.Controls.Add($WebUiCheckBox)
+
+  $PhiliaRsCheckBox = New-Object System.Windows.Forms.CheckBox
+  $PhiliaRsCheckBox.Text = "同时下载 philia-rs 原生运行时（可选）"
+  $PhiliaRsCheckBox.Checked = $false
+  $PhiliaRsCheckBox.Location = New-Object System.Drawing.Point(24, 194)
+  $PhiliaRsCheckBox.AutoSize = $true
+  $SourceForm.Controls.Add($PhiliaRsCheckBox)
+
   # 确认按钮
   $OkButton = New-Object System.Windows.Forms.Button
   $OkButton.Text = "确认"
-  $OkButton.Location = New-Object System.Drawing.Point(165, 170)
+  $OkButton.Location = New-Object System.Drawing.Point(175, 232)
   $OkButton.Size = New-Object System.Drawing.Size(75, 30)
   $OkButton.Add_Click({
     foreach ($RB in $RadioButtons) {
       if ($RB.Checked) {
-        $SourceForm.Tag = $RB.Tag
+        $SourceForm.Tag = @{
+          Url = $RB.Tag
+          BootstrapWebUi = $WebUiCheckBox.Checked
+          DownloadPhiliaRs = $PhiliaRsCheckBox.Checked
+        }
         break
       }
     }
@@ -120,7 +138,7 @@ function Show-SourceSelectionDialog {
   # 取消按钮
   $CancelButton = New-Object System.Windows.Forms.Button
   $CancelButton.Text = "取消"
-  $CancelButton.Location = New-Object System.Drawing.Point(245, 170)
+  $CancelButton.Location = New-Object System.Drawing.Point(255, 232)
   $CancelButton.Size = New-Object System.Drawing.Size(75, 30)
   $CancelButton.Add_Click({
     $SourceForm.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
@@ -215,12 +233,18 @@ $InstallButton.Add_Click({
     }
   }
 
-  # 选择仓库源
+  # 选择仓库源与附加选项
+  $SelectedURL = $null
+  $BootstrapWebUi = $false
+  $DownloadPhiliaRs = $false
   if ($KeepDataResult -ne [System.Windows.Forms.DialogResult]::Yes) {
-    $SelectedURL = Show-SourceSelectionDialog
-    if (-not $SelectedURL) {
+    $SourceChoice = Show-SourceSelectionDialog
+    if (-not $SourceChoice -or -not $SourceChoice.Url) {
       return
     }
+    $SelectedURL = $SourceChoice.Url
+    $BootstrapWebUi = [bool]$SourceChoice.BootstrapWebUi
+    $DownloadPhiliaRs = [bool]$SourceChoice.DownloadPhiliaRs
   }
 
   # 显示进度条窗体
@@ -281,11 +305,134 @@ $InstallButton.Add_Click({
     $ProgressBar.Value = 70
     $ProgressForm.Refresh()
     if ($SelectedURL) {
-      $Msys2Command = """git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia /app && (git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia-WebUI /app/plugin/Philia-WebUI || rm -rf /app/plugin/Philia-WebUI) && cd /app && pnpm i"""
+      $Msys2Shell = Join-Path $DestinationPath "msys2_shell.cmd"
+      $AppDir = Join-Path $DestinationPath "app"
+      $AppTmpDir = Join-Path $DestinationPath "app.cloning"
+      if (Test-Path $AppTmpDir) {
+        Remove-Item -LiteralPath $AppTmpDir -Recurse -Force
+      }
+      Write-Host "正在从 https://$SelectedURL/TRSSo/Philia 克隆 (分支: lib)..."
+      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia /app.cloning" | Write-Host
+      if ($LASTEXITCODE -ne 0 -or -not (Test-Path $AppTmpDir)) {
+        if (Test-Path $AppTmpDir) {
+          Remove-Item -LiteralPath $AppTmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        throw "克隆 Philia 失败（源: $SelectedURL，退出码: $LASTEXITCODE）"
+      }
+      if (Test-Path $AppDir) {
+        Remove-Item -LiteralPath $AppDir -Recurse -Force
+      }
+      Move-Item -LiteralPath $AppTmpDir -Destination $AppDir
+
+      $StatusLabel.Text = "正在安装依赖..."
+      $ProgressBar.Value = 76
+      $ProgressForm.Refresh()
+      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "cd /app && pnpm i" | Write-Host
+      if ($LASTEXITCODE -ne 0) {
+        throw "安装依赖失败 (退出码: $LASTEXITCODE) 请检查控制台"
+      }
+
+      $PluginDir = Join-Path $AppDir "plugin"
+      $WebUiDir = Join-Path $PluginDir "Philia-WebUI"
+      $WebUiTmpDir = Join-Path $PluginDir "Philia-WebUI.cloning"
+      New-Item -Path $PluginDir -ItemType Directory -Force | Out-Null
+      if (Test-Path $WebUiTmpDir) {
+        Remove-Item -LiteralPath $WebUiTmpDir -Recurse -Force
+      }
+      Write-Host "正在从 https://$SelectedURL/TRSSo/Philia-WebUI 克隆 (分支: lib)..."
+      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia-WebUI /app/plugin/Philia-WebUI.cloning" | Write-Host
+      if ($LASTEXITCODE -eq 0 -and (Test-Path $WebUiTmpDir)) {
+        if (Test-Path $WebUiDir) {
+          Remove-Item -LiteralPath $WebUiDir -Recurse -Force
+        }
+        Move-Item -LiteralPath $WebUiTmpDir -Destination $WebUiDir
+      } else {
+        if (Test-Path $WebUiTmpDir) {
+          Remove-Item -LiteralPath $WebUiTmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $LogDir = Join-Path $AppDir "Log"
+        New-Item -Path $LogDir -ItemType Directory -Force | Out-Null
+        $LogLine = "[$(Get-Date -Format 'o')] Philia-WebUI clone failed from https://$SelectedURL/TRSSo/Philia-WebUI (exit $LASTEXITCODE)`n"
+        [System.IO.File]::AppendAllText((Join-Path $LogDir "install.log"), $LogLine, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host -Foreground Yellow "警告: 无法从 $SelectedURL 克隆 Philia-WebUI，已保留 Philia 目录并记录日志。"
+      }
     }
-    & (Join-Path $DestinationPath "msys2_shell.cmd") -defterm -here -no-start -ucrt64 -c $Msys2Command | Write-Host
-    if ($LASTEXITCODE -ne 0) {
-      throw "安装错误 ($LASTEXITCODE) 请检查控制台"
+
+    if ($BootstrapWebUi -and (Test-Path (Join-Path $DestinationPath "app\plugin\Philia-WebUI\package.json"))) {
+      $WebUiConfigDir = Join-Path $DestinationPath "app\Project\WebUI"
+      $WebUiConfigPath = Join-Path $WebUiConfigDir "config.yml"
+      $LegacyWebUiConfigPath = Join-Path $DestinationPath "app\Project\App\WebUI\config.yml"
+      if (-not (Test-Path $WebUiConfigPath) -and -not (Test-Path $LegacyWebUiConfigPath)) {
+        New-Item -Path $WebUiConfigDir -ItemType Directory -Force | Out-Null
+        $Rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+        try {
+          $TokenBytes = New-Object byte[] 16
+          $Rng.GetBytes($TokenBytes)
+          $UlidRand = New-Object byte[] 10
+          $Rng.GetBytes($UlidRand)
+        } finally {
+          if ($Rng -is [System.IDisposable]) { $Rng.Dispose() }
+        }
+        $RandomToken = -join ($TokenBytes | ForEach-Object { $_.ToString("x2") })
+        $Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+        $NowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $UlidBytes = New-Object byte[] 16
+        $UlidBytes[0] = [byte](($NowMs -shr 40) -band 0xFF)
+        $UlidBytes[1] = [byte](($NowMs -shr 32) -band 0xFF)
+        $UlidBytes[2] = [byte](($NowMs -shr 24) -band 0xFF)
+        $UlidBytes[3] = [byte](($NowMs -shr 16) -band 0xFF)
+        $UlidBytes[4] = [byte](($NowMs -shr 8) -band 0xFF)
+        $UlidBytes[5] = [byte]($NowMs -band 0xFF)
+        [Array]::Copy($UlidRand, 0, $UlidBytes, 6, 10)
+        $UlidChars = New-Object System.Text.StringBuilder
+        $BitBuf = 0
+        $BitLen = 0
+        for ($i = 0; $i -lt 16; $i++) {
+          if ($i -eq 0) {
+            $BitBuf = [int]$UlidBytes[$i]
+            $BitLen = 10
+          } else {
+            $BitBuf = ($BitBuf -shl 8) -bor [int]$UlidBytes[$i]
+            $BitLen += 8
+          }
+          while ($BitLen -ge 5) {
+            $BitLen -= 5
+            $null = $UlidChars.Append($Alphabet[($BitBuf -shr $BitLen) -band 0x1F])
+          }
+        }
+        $GeneratedUlid = $UlidChars.ToString()
+        $WebUiYaml = @(
+          "id: $GeneratedUlid",
+          "name: Philia-WebUI",
+          "host: 127.0.0.1",
+          "port: 2530",
+          "access_token: $RandomToken",
+          "trust_proxy: false",
+          "auto_restart: true",
+          ""
+        ) -join "`n"
+        [System.IO.File]::WriteAllText($WebUiConfigPath, $WebUiYaml, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host "已生成托管 WebUI 配置: $WebUiConfigPath"
+      }
+    }
+
+    if ($DownloadPhiliaRs -and $SelectedURL) {
+      $StatusLabel.Text = "正在下载 philia-rs..."
+      $ProgressBar.Value = 82
+      $ProgressForm.Refresh()
+      $RsDest = Join-Path $DestinationPath "philia-rs.exe"
+      if ($SelectedURL -eq "gitlab.com") {
+        $RsUrl = "https://gitlab.com/TRSSo/philia-rs/-/releases/permalink/latest/downloads/philia-rs-windows-x64.exe"
+      } else {
+        $RsUrl = "https://$SelectedURL/TRSSo/philia-rs/releases/latest/download/philia-rs-windows-x64.exe"
+      }
+      try {
+        Write-Host "正在下载: $RsUrl"
+        Invoke-WebRequest -Uri $RsUrl -OutFile $RsDest -TimeoutSec 60 -UseBasicParsing
+        Write-Host "philia-rs 已保存至: $RsDest"
+      } catch {
+        Write-Host -Foreground Yellow "警告: 无法从 $SelectedURL 下载 philia-rs.exe ($($_.Exception.Message))，可稍后前往 Releases 页面手动下载。"
+      }
     }
 
     $StatusLabel.Text = "正在创建快捷方式..."
@@ -307,6 +454,11 @@ $InstallButton.Add_Click({
       [Shortcut]::Save($WebUiLink, (Join-Path $DestinationPath "webui.cmd"), $null, $null)
       $UninstallCommand += " ""$WebUiLink"""
       Copy-Item -Path $WebUiLink -Destination $StartMenu
+    }
+
+    if (Test-Path (Join-Path $DestinationPath "update.cmd")) {
+      $UpdateLink = Join-Path $StartMenu ($DestinationName + " 更新.lnk")
+      [Shortcut]::Save($UpdateLink, (Join-Path $DestinationPath "update.cmd"), $null, $DestinationPath)
     }
 
     $File = Join-Path $Desktop ($DestinationName + " 命令行.lnk")
