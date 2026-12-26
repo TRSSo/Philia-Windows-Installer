@@ -48,9 +48,41 @@ cd /d "%~dp0"
 for /f "delims=" %%i in ('msys2_shell.cmd -defterm -here -no-start -ucrt64 -c 'cmd //c echo ^^%%PATH^^%%'') do (set PATH=%%i)
 for /f "delims=" %%i in ('locale -uU') do (set LANG=%%i)
 cd app
-node . webui
+node . webui --open
 EOF
 unix2dos webui.cmd
+
+cat > update.cmd << 'CMDEOF'
+@echo off
+cd /d "%~dp0"
+for /f "delims=" %%i in ('msys2_shell.cmd -defterm -here -no-start -ucrt64 -c 'cmd //c echo ^^%%PATH^^%%'') do (set PATH=%%i)
+for /f "delims=" %%i in ('locale -uU') do (set LANG=%%i)
+if not exist "app\.git" (
+  echo 未检测到 app Git 仓库，无法执行原地更新。
+  pause
+  exit /b 1
+)
+cd app
+echo 正在更新 Philia...
+git pull --ff-only
+if errorlevel 1 (
+  echo Philia 更新失败，请检查网络连接或本地改动。
+  pause
+  exit /b 1
+)
+call pnpm i
+if exist "plugin" (
+  for /d %%d in (plugin\*) do (
+    if exist "%%d\.git" (
+      echo 正在更新 %%d...
+      git -C "%%d" pull --ff-only
+    )
+  )
+)
+echo 更新完成。
+pause
+CMDEOF
+unix2dos update.cmd
 
 cat > etc/profile.d/WinPATH.sh << 'EOF'
 PATH="$(</win/PATH)$PATH"

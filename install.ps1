@@ -305,76 +305,104 @@ $InstallButton.Add_Click({
     $ProgressBar.Value = 70
     $ProgressForm.Refresh()
     if ($SelectedURL) {
-      $Mirrors = @($SelectedURL, "github.com", "gitee.com") | Select-Object -Unique
-      $MirrorList = ($Mirrors | ForEach-Object { "'$_'" }) -join " "
-      $BashTemplate = @'
-#!/usr/bin/env bash
-set -e
-MIRRORS=(__MIRRORS__)
-clone_with_fallback() {
-  local repo="$1"
-  local dest="$2"
-  local branch="$3"
-  local tmp_dest="${dest}.cloning"
-  for host in "${MIRRORS[@]}"; do
-    echo "尝试从 https://${host}/TRSSo/${repo} 克隆 (分支: ${branch})..."
-    rm -rf "$tmp_dest"
-    if git clone --depth 1 -b "$branch" "https://${host}/TRSSo/${repo}" "$tmp_dest"; then
-      rm -rf "$dest"
-      mkdir -p "$(dirname "$dest")"
-      mv "$tmp_dest" "$dest"
-      return 0
-    fi
-    rm -rf "$tmp_dest"
-  done
-  return 1
-}
-clone_with_fallback Philia /app lib
-if ! clone_with_fallback Philia-WebUI /app/plugin/Philia-WebUI lib; then
-  echo "警告: 所有镜像均无法克隆 Philia-WebUI，已保留现有目录并记录日志。" >&2
-  mkdir -p /app/Log
-  echo "[$(date -Iseconds)] Philia-WebUI clone failed on mirrors: ${MIRRORS[*]}" >> /app/Log/install.log
-fi
-cd /app
-pnpm i
-'@
-      $BashScript = $BashTemplate.Replace("__MIRRORS__", $MirrorList).Replace("`r`n", "`n")
-      $WinScriptDir = Join-Path $DestinationPath "win"
-      New-Item -Path $WinScriptDir -ItemType Directory -Force | Out-Null
-      $InstallScriptPath = Join-Path $WinScriptDir "philia-install.sh"
-      [System.IO.File]::WriteAllText($InstallScriptPath, $BashScript, (New-Object System.Text.UTF8Encoding($false)))
-      $Msys2Command = '"bash /win/philia-install.sh"'
-      try {
-        & (Join-Path $DestinationPath "msys2_shell.cmd") -defterm -here -no-start -ucrt64 -c $Msys2Command | Write-Host
-        $InstallExitCode = $LASTEXITCODE
-      } finally {
-        Remove-Item -LiteralPath $InstallScriptPath -Force -ErrorAction SilentlyContinue
+      $Msys2Shell = Join-Path $DestinationPath "msys2_shell.cmd"
+      $AppDir = Join-Path $DestinationPath "app"
+      $AppTmpDir = Join-Path $DestinationPath "app.cloning"
+      if (Test-Path $AppTmpDir) {
+        Remove-Item -LiteralPath $AppTmpDir -Recurse -Force
       }
-      if ($InstallExitCode -ne 0) {
-        throw "安装错误 ($InstallExitCode) 请检查控制台"
+      Write-Host "正在从 https://$SelectedURL/TRSSo/Philia 克隆 (分支: lib)..."
+      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia /app.cloning" | Write-Host
+      if ($LASTEXITCODE -ne 0 -or -not (Test-Path $AppTmpDir)) {
+        if (Test-Path $AppTmpDir) {
+          Remove-Item -LiteralPath $AppTmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        throw "克隆 Philia 失败（源: $SelectedURL，退出码: $LASTEXITCODE）"
       }
-    } else {
-      & (Join-Path $DestinationPath "msys2_shell.cmd") -defterm -here -no-start -ucrt64 -c $Msys2Command | Write-Host
+      if (Test-Path $AppDir) {
+        Remove-Item -LiteralPath $AppDir -Recurse -Force
+      }
+      Move-Item -LiteralPath $AppTmpDir -Destination $AppDir
+
+      $StatusLabel.Text = "正在安装依赖..."
+      $ProgressBar.Value = 76
+      $ProgressForm.Refresh()
+      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "cd /app && pnpm i" | Write-Host
       if ($LASTEXITCODE -ne 0) {
-        throw "安装错误 ($LASTEXITCODE) 请检查控制台"
+        throw "安装依赖失败 (退出码: $LASTEXITCODE) 请检查控制台"
+      }
+
+      $PluginDir = Join-Path $AppDir "plugin"
+      $WebUiDir = Join-Path $PluginDir "Philia-WebUI"
+      $WebUiTmpDir = Join-Path $PluginDir "Philia-WebUI.cloning"
+      New-Item -Path $PluginDir -ItemType Directory -Force | Out-Null
+      if (Test-Path $WebUiTmpDir) {
+        Remove-Item -LiteralPath $WebUiTmpDir -Recurse -Force
+      }
+      Write-Host "正在从 https://$SelectedURL/TRSSo/Philia-WebUI 克隆 (分支: lib)..."
+      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia-WebUI /app/plugin/Philia-WebUI.cloning" | Write-Host
+      if ($LASTEXITCODE -eq 0 -and (Test-Path $WebUiTmpDir)) {
+        if (Test-Path $WebUiDir) {
+          Remove-Item -LiteralPath $WebUiDir -Recurse -Force
+        }
+        Move-Item -LiteralPath $WebUiTmpDir -Destination $WebUiDir
+      } else {
+        if (Test-Path $WebUiTmpDir) {
+          Remove-Item -LiteralPath $WebUiTmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $LogDir = Join-Path $AppDir "Log"
+        New-Item -Path $LogDir -ItemType Directory -Force | Out-Null
+        $LogLine = "[$(Get-Date -Format 'o')] Philia-WebUI clone failed from https://$SelectedURL/TRSSo/Philia-WebUI (exit $LASTEXITCODE)`n"
+        [System.IO.File]::AppendAllText((Join-Path $LogDir "install.log"), $LogLine, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host -Foreground Yellow "警告: 无法从 $SelectedURL 克隆 Philia-WebUI，已保留 Philia 目录并记录日志。"
       }
     }
 
     if ($BootstrapWebUi -and (Test-Path (Join-Path $DestinationPath "app\plugin\Philia-WebUI\package.json"))) {
-      $WebUiConfigDir = Join-Path $DestinationPath "app\Project\App\WebUI"
+      $WebUiConfigDir = Join-Path $DestinationPath "app\Project\WebUI"
       $WebUiConfigPath = Join-Path $WebUiConfigDir "config.yml"
-      if (-not (Test-Path $WebUiConfigPath)) {
+      $LegacyWebUiConfigPath = Join-Path $DestinationPath "app\Project\App\WebUI\config.yml"
+      if (-not (Test-Path $WebUiConfigPath) -and -not (Test-Path $LegacyWebUiConfigPath)) {
         New-Item -Path $WebUiConfigDir -ItemType Directory -Force | Out-Null
-        $TokenBytes = New-Object byte[] 16
         $Rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
         try {
+          $TokenBytes = New-Object byte[] 16
           $Rng.GetBytes($TokenBytes)
+          $UlidRand = New-Object byte[] 10
+          $Rng.GetBytes($UlidRand)
         } finally {
           if ($Rng -is [System.IDisposable]) { $Rng.Dispose() }
         }
         $RandomToken = -join ($TokenBytes | ForEach-Object { $_.ToString("x2") })
+        $Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+        $NowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $UlidBytes = New-Object byte[] 16
+        $UlidBytes[0] = [byte](($NowMs -shr 40) -band 0xFF)
+        $UlidBytes[1] = [byte](($NowMs -shr 32) -band 0xFF)
+        $UlidBytes[2] = [byte](($NowMs -shr 24) -band 0xFF)
+        $UlidBytes[3] = [byte](($NowMs -shr 16) -band 0xFF)
+        $UlidBytes[4] = [byte](($NowMs -shr 8) -band 0xFF)
+        $UlidBytes[5] = [byte]($NowMs -band 0xFF)
+        [Array]::Copy($UlidRand, 0, $UlidBytes, 6, 10)
+        $UlidChars = New-Object System.Text.StringBuilder
+        $BitBuf = 0
+        $BitLen = 0
+        for ($i = 0; $i -lt 16; $i++) {
+          if ($i -eq 0) {
+            $BitBuf = [int]$UlidBytes[$i]
+            $BitLen = 10
+          } else {
+            $BitBuf = ($BitBuf -shl 8) -bor [int]$UlidBytes[$i]
+            $BitLen += 8
+          }
+          while ($BitLen -ge 5) {
+            $BitLen -= 5
+            $null = $UlidChars.Append($Alphabet[($BitBuf -shr $BitLen) -band 0x1F])
+          }
+        }
+        $GeneratedUlid = $UlidChars.ToString()
         $WebUiYaml = @(
-          "id: 01JWEBUI000000000000000000",
+          "id: $GeneratedUlid",
           "name: Philia-WebUI",
           "host: 127.0.0.1",
           "port: 2530",
@@ -388,29 +416,22 @@ pnpm i
       }
     }
 
-    if ($DownloadPhiliaRs) {
+    if ($DownloadPhiliaRs -and $SelectedURL) {
       $StatusLabel.Text = "正在下载 philia-rs..."
       $ProgressBar.Value = 82
       $ProgressForm.Refresh()
       $RsDest = Join-Path $DestinationPath "philia-rs.exe"
-      $RsUrls = @(
-        "https://github.com/TRSSo/philia-rs/releases/latest/download/philia-rs-windows-x64.exe",
-        "https://gitcode.com/TRSSo/philia-rs/releases/latest/download/philia-rs-windows-x64.exe"
-      )
-      $RsOk = $false
-      foreach ($url in $RsUrls) {
-        try {
-          Write-Host "正在下载: $url"
-          Invoke-WebRequest -Uri $url -OutFile $RsDest -TimeoutSec 60 -UseBasicParsing
-          $RsOk = $true
-          Write-Host "philia-rs 已保存至: $RsDest"
-          break
-        } catch {
-          Write-Host "下载失败 ($url): $($_.Exception.Message)"
-        }
+      if ($SelectedURL -eq "gitlab.com") {
+        $RsUrl = "https://gitlab.com/TRSSo/philia-rs/-/releases/permalink/latest/downloads/philia-rs-windows-x64.exe"
+      } else {
+        $RsUrl = "https://$SelectedURL/TRSSo/philia-rs/releases/latest/download/philia-rs-windows-x64.exe"
       }
-      if (-not $RsOk) {
-        Write-Host -Foreground Yellow "警告: 未能自动下载 philia-rs.exe，可稍后前往 Releases 页面手动下载。"
+      try {
+        Write-Host "正在下载: $RsUrl"
+        Invoke-WebRequest -Uri $RsUrl -OutFile $RsDest -TimeoutSec 60 -UseBasicParsing
+        Write-Host "philia-rs 已保存至: $RsDest"
+      } catch {
+        Write-Host -Foreground Yellow "警告: 无法从 $SelectedURL 下载 philia-rs.exe ($($_.Exception.Message))，可稍后前往 Releases 页面手动下载。"
       }
     }
 
@@ -433,6 +454,11 @@ pnpm i
       [Shortcut]::Save($WebUiLink, (Join-Path $DestinationPath "webui.cmd"), $null, $null)
       $UninstallCommand += " ""$WebUiLink"""
       Copy-Item -Path $WebUiLink -Destination $StartMenu
+    }
+
+    if (Test-Path (Join-Path $DestinationPath "update.cmd")) {
+      $UpdateLink = Join-Path $StartMenu ($DestinationName + " 更新.lnk")
+      [Shortcut]::Save($UpdateLink, (Join-Path $DestinationPath "update.cmd"), $null, $DestinationPath)
     }
 
     $File = Join-Path $Desktop ($DestinationName + " 命令行.lnk")

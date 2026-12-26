@@ -1,24 +1,29 @@
 #![windows_subsystem = "windows"]
 
 use std::{
-  env, fs,
-  io::{Error, ErrorKind, Result},
+  env,
+  fs::{self, OpenOptions},
+  io::{Error, ErrorKind, Result, Write},
   os::windows::process::CommandExt,
   path::{Path, PathBuf},
   process::Command,
+  ptr,
+  time::{SystemTime, UNIX_EPOCH},
 };
 
 use runner::{
-  build_msys2_install_script,
   dialog_countdown::optionbox_countdown,
   {dialog, ok, okcancel, option, retry},
 };
-use windows_sys::Win32::System::Threading::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW};
+use windows_sys::Win32::{
+  Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
+  System::Threading::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW},
+};
 
 const APP: &str = "Philia";
+const WEBUI_APP: &str = "Philia-WebUI";
 const OWNER: &str = "TRSSo";
 const BRANCH: &str = "lib";
-const INSTALL_SCRIPT_FILE: &str = ".philia-install.sh";
 const SOURCES: &[&str] = &["GitHub", "Gitee", "GitLab", "GitCode"];
 const REPOS: &[&str] = &[
   "https://github.com",
@@ -26,6 +31,7 @@ const REPOS: &[&str] = &[
   "https://gitlab.com",
   "https://gitcode.com",
 ];
+const CROCKFORD_BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 fn main() {
   // 1. 当前可执行文件所在文件夹；后续 git/node 都以此为工作目录
@@ -86,7 +92,126 @@ fn main() {
   }
 }
 
-/// 安装流程：选源 → 写入临时安装脚本并弹出控制台执行镜像回退克隆与依赖安装 → 失败可重试/换源
+/// 生成密码学随机字节（Windows BCryptGenRandom）
+fn random_bytes<const N: usize>() -> Result<[u8; N]> {
+  let mut buf = [0u8; N];
+  let status = unsafe {
+    BCryptGenRandom(
+      ptr::null_mut(),
+      buf.as_mut_ptr(),
+      buf.len() as u32,
+      BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+    )
+  };
+  if status == 0 {
+    Ok(buf)
+  } else {
+    Err(Error::other(format!(
+      "BCryptGenRandom failed with NTSTATUS 0x{status:08X}"
+    )))
+  }
+}
+
+/// 生成 16 字节小写十六进制访问令牌
+fn generate_access_token() -> Result<String> {
+  let bytes = random_bytes::<16>()?;
+  let mut hex = String::with_capacity(32);
+  for b in bytes {
+    hex.push_str(&format!("{b:02x}"));
+  }
+  Ok(hex)
+}
+
+/// 生成 Crockford Base32 编码的 26 位 ULID（48-bit 毫秒时间戳 + 80-bit 随机熵）
+fn generate_ulid() -> Result<String> {
+  let ms = SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .unwrap_or_default()
+    .as_millis() as u64;
+  let rand_part = random_bytes::<10>()?;
+  let mut bytes = [0u8; 16];
+  bytes[0] = ((ms >> 40) & 0xFF) as u8;
+  bytes[1] = ((ms >> 32) & 0xFF) as u8;
+  bytes[2] = ((ms >> 24) & 0xFF) as u8;
+  bytes[3] = ((ms >> 16) & 0xFF) as u8;
+  bytes[4] = ((ms >> 8) & 0xFF) as u8;
+  bytes[5] = (ms & 0xFF) as u8;
+  bytes[6..16].copy_from_slice(&rand_part);
+
+  let mut out = String::with_capacity(26);
+  let mut bit_buf: u32 = 0;
+  let mut bit_len: u32 = 0;
+  for (i, &b) in bytes.iter().enumerate() {
+    if i == 0 {
+      // 前 128-bit 对齐到 130-bit（左侧补 2 位 0）
+      bit_buf = u32::from(b);
+      bit_len = 10;
+    } else {
+      bit_buf = (bit_buf << 8) | u32::from(b);
+      bit_len += 8;
+    }
+    while bit_len >= 5 {
+      bit_len -= 5;
+      let idx = ((bit_buf >> bit_len) & 0x1F) as usize;
+      out.push(CROCKFORD_BASE32[idx] as char);
+    }
+  }
+  Ok(out)
+}
+
+/// 将可选组件安装失败信息追加写入 Philia/Log/install.log
+fn append_install_log(app_dir: &Path, message: &str) {
+  let log_dir = app_dir.join("Log");
+  if fs::create_dir_all(&log_dir).is_err() {
+    return;
+  }
+  let log_path = log_dir.join("install.log");
+  let ts = SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .unwrap_or_default()
+    .as_secs();
+  if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log_path) {
+    let _ = writeln!(file, "[{ts}] {message}");
+  }
+}
+
+/// 若已安装 Philia-WebUI 且尚未存在配置，则使用原生 Rust 写入默认 Project/WebUI/config.yml
+fn bootstrap_webui_config(app_dir: &Path) {
+  let webui_pkg = app_dir.join("plugin").join(WEBUI_APP).join("package.json");
+  if !webui_pkg.exists() {
+    return;
+  }
+  let canonical_cfg = app_dir.join("Project").join("WebUI").join("config.yml");
+  let legacy_cfg = app_dir
+    .join("Project")
+    .join("App")
+    .join("WebUI")
+    .join("config.yml");
+  if canonical_cfg.exists() || legacy_cfg.exists() {
+    return;
+  }
+  let (Ok(id), Ok(token)) = (generate_ulid(), generate_access_token()) else {
+    append_install_log(
+      app_dir,
+      "Failed to generate random credentials for WebUI config.yml",
+    );
+    return;
+  };
+  if let Some(parent) = canonical_cfg.parent()
+    && let Err(e) = fs::create_dir_all(parent)
+  {
+    append_install_log(app_dir, &format!("Failed to create WebUI config dir: {e}"));
+    return;
+  }
+  let yaml = format!(
+    "id: {id}\nname: Philia-WebUI\nhost: 127.0.0.1\nport: 2530\naccess_token: {token}\ntrust_proxy: false\nauto_restart: true\n"
+  );
+  if let Err(e) = fs::write(&canonical_cfg, yaml) {
+    append_install_log(app_dir, &format!("Failed to write WebUI config.yml: {e}"));
+  }
+}
+
+/// 安装流程：选源 → 仅使用用户所选源克隆 Philia 与依赖 → 可选克隆 Philia-WebUI 并引导配置 → 失败可重试/换源
 fn install(exe_dir: &Path, app_dir: &Path) -> bool {
   loop {
     let src = option!(
@@ -98,20 +223,25 @@ fn install(exe_dir: &Path, app_dir: &Path) -> bool {
     );
     let Some(idx) = src else { return false }; // 取消选择 → 放弃安装
 
-    let script_body = build_msys2_install_script(REPOS[idx], OWNER, APP, BRANCH);
-    let script_path = Path::new(INSTALL_SCRIPT_FILE);
-    let command = format!(
-      "bash ./{INSTALL_SCRIPT_FILE}; CODE=$?; rm -f ./{INSTALL_SCRIPT_FILE}; [ $CODE -eq 0 ] && exit 0; echo -n \"安装失败！按回车键退出...\"; read; exit $CODE"
+    let repo = REPOS[idx];
+    let core_cmd = format!(
+      "git clone --depth 1 -b \"{BRANCH}\" \"{repo}/{OWNER}/{APP}\" \"{APP}\" && cd \"{APP}\" && pnpm i; CODE=$?; [ $CODE -eq 0 ] && exit 0; echo -n \"安装失败！按回车键退出...\"; read; exit $CODE"
     );
-    let run_result = fs::write(script_path, script_body).and_then(|()| {
-      let res = run_msys2_shell(exe_dir, &command);
-      let _ = fs::remove_file(script_path);
-      res
-    });
 
-    let err = match run_result {
+    let err = match run_msys2_shell(exe_dir, &core_cmd) {
       Ok(()) => {
         if app_dir.exists() {
+          let webui_cmd = format!(
+            "git clone --depth 1 -b \"{BRANCH}\" \"{repo}/{OWNER}/{WEBUI_APP}\" \"{APP}/plugin/{WEBUI_APP}\""
+          );
+          if let Err(webui_err) = run_msys2_shell(exe_dir, &webui_cmd) {
+            append_install_log(
+              app_dir,
+              &format!("{WEBUI_APP} clone failed from {repo}/{OWNER}/{WEBUI_APP}: {webui_err}"),
+            );
+          } else {
+            bootstrap_webui_config(app_dir);
+          }
           return true;
         } else {
           Error::new(
