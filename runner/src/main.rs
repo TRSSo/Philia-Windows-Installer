@@ -9,6 +9,7 @@ use std::{
 };
 
 use runner::{
+  build_msys2_install_script,
   dialog_countdown::optionbox_countdown,
   {dialog, ok, okcancel, option, retry},
 };
@@ -17,6 +18,7 @@ use windows_sys::Win32::System::Threading::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW
 const APP: &str = "Philia";
 const OWNER: &str = "TRSSo";
 const BRANCH: &str = "lib";
+const INSTALL_SCRIPT_FILE: &str = ".philia-install.sh";
 const SOURCES: &[&str] = &["GitHub", "Gitee", "GitLab", "GitCode"];
 const REPOS: &[&str] = &[
   "https://github.com",
@@ -84,7 +86,7 @@ fn main() {
   }
 }
 
-/// 安装流程：选源 → 弹出控制台执行 git clone && pnpm i → 失败可重试/换源
+/// 安装流程：选源 → 写入临时安装脚本并弹出控制台执行镜像回退克隆与依赖安装 → 失败可重试/换源
 fn install(exe_dir: &Path, app_dir: &Path) -> bool {
   loop {
     let src = option!(
@@ -96,11 +98,18 @@ fn install(exe_dir: &Path, app_dir: &Path) -> bool {
     );
     let Some(idx) = src else { return false }; // 取消选择 → 放弃安装
 
-    let script = format!(
-      "git clone --depth 1 -b \"{BRANCH}\" \"{0}/{OWNER}/{APP}\" \"{APP}\" && (git clone --depth 1 -b \"{BRANCH}\" \"{0}/{OWNER}/Philia-WebUI\" \"{APP}/plugin/Philia-WebUI\" || rm -rf \"{APP}/plugin/Philia-WebUI\") && cd \"{APP}\" && pnpm i && exit; CODE=$?; echo -n \"安装失败！按回车键退出...\"; read; exit $CODE",
-      REPOS[idx],
+    let script_body = build_msys2_install_script(REPOS[idx], OWNER, APP, BRANCH);
+    let script_path = Path::new(INSTALL_SCRIPT_FILE);
+    let command = format!(
+      "bash ./{INSTALL_SCRIPT_FILE}; CODE=$?; rm -f ./{INSTALL_SCRIPT_FILE}; [ $CODE -eq 0 ] && exit 0; echo -n \"安装失败！按回车键退出...\"; read; exit $CODE"
     );
-    let err = match run_msys2_shell(exe_dir, &script) {
+    let run_result = fs::write(script_path, script_body).and_then(|()| {
+      let res = run_msys2_shell(exe_dir, &command);
+      let _ = fs::remove_file(script_path);
+      res
+    });
+
+    let err = match run_result {
       Ok(()) => {
         if app_dir.exists() {
           return true;
