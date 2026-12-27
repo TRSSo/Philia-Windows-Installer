@@ -48,9 +48,32 @@ cd /d "%~dp0"
 for /f "delims=" %%i in ('msys2_shell.cmd -defterm -here -no-start -ucrt64 -c 'cmd //c echo ^^%%PATH^^%%'') do (set PATH=%%i)
 for /f "delims=" %%i in ('locale -uU') do (set LANG=%%i)
 cd app
-node . webui
+node . webui --open
 EOF
 unix2dos webui.cmd
+
+cat > update.cmd << 'EOF'
+@echo off
+cd /d "%~dp0"
+for /f "delims=" %%i in ('msys2_shell.cmd -defterm -here -no-start -ucrt64 -c 'cmd //c echo ^^%%PATH^^%%'') do (set PATH=%%i)
+for /f "delims=" %%i in ('locale -uU') do (set LANG=%%i)
+cd app
+git pull --ff-only || git pull --rebase
+if errorlevel 1 (
+  pause
+  exit /b 1
+)
+if exist "plugin" (
+  for /d %%d in (plugin\*) do (
+    if exist "%%d\.git" (
+      git -C "%%d" pull --ff-only || git -C "%%d" pull --rebase
+    )
+  )
+)
+call pnpm i
+pause
+EOF
+unix2dos update.cmd
 
 cat > etc/profile.d/WinPATH.sh << 'EOF'
 PATH="$(</win/PATH)$PATH"

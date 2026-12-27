@@ -94,6 +94,23 @@ function Test-RunningTui([int]$Seconds) {
     $processes | Select-Object -First 1
   }
 }
+function Test-RunningWebUi([int]$Seconds) {
+  $proc = Wait-For 'Philia WebUI' $Seconds {
+    $processes = Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
+      Where-Object {
+        $_.CommandLine -match 'node(\.exe)?\s+\.\s+webui(\s+--open)?' -and
+        $_.CommandLine -notmatch 'installer-smoke'
+      }
+    $processes | Select-Object -First 1
+  }
+  $null = Wait-For 'Philia WebUI HTTP endpoint' 60 {
+    try {
+      $resp = Invoke-WebRequest -Uri 'http://127.0.0.1:2530/' -UseBasicParsing -TimeoutSec 5
+      if ($resp.StatusCode -eq 200) { return $true }
+    } catch {}
+  }
+  return $proc
+}
 function Assert-Install([string]$Directory) {
   foreach ($entry in @('package.json','lib','node_modules')) {
     if (!(Test-Path -LiteralPath (Join-Path $Directory $entry))) { throw "Missing installed entry: $entry" }
@@ -139,6 +156,11 @@ try {
     if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ne (Join-Path $installDir 'tui.cmd')) {
       throw 'SFX shortcut has an unexpected target'
     }
+    $webuiShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Philia WebUI.lnk'
+    if (!(Test-Path -LiteralPath $webuiShortcut -PathType Leaf)) { throw 'SFX did not create a WebUI desktop shortcut' }
+    if ((New-Object -ComObject WScript.Shell).CreateShortcut($webuiShortcut).TargetPath -ne (Join-Path $installDir 'webui.cmd')) {
+      throw 'SFX WebUI shortcut has an unexpected target'
+    }
     $start = Start-Process -FilePath (Join-Path $installDir 'tui.cmd') -WorkingDirectory $installDir -PassThru
     $null = $launched.Add($start)
   } else {
@@ -157,8 +179,11 @@ try {
     # Let the packaged runner's default countdown start the real application.
   }
 
-  $seconds = if ($Kind -eq 'sfx') { 180 } else { 660 }
-  $status = Test-RunningTui $seconds
+  if ($Kind -eq 'sfx') {
+    $status = Test-RunningTui 180
+  } else {
+    $status = Test-RunningWebUi 660
+  }
   $nodePid = $status.processId
   Assert-Install $appDir
   if ($Kind -eq 'win-appimg') {
