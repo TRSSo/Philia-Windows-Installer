@@ -16,7 +16,7 @@
 1. 从 [Releases](https://github.com/TRSSo/Philia-Windows-Installer/releases) 下载并解压安装包（或参考 [Philia 官方文档](https://p.trss.me)）。
 2. 运行安装程序，选择安装目录与代码仓库源。
 3. 按提示选择是否自动生成 `Project/WebUI/config.yml` 及是否下载 `philia-rs.exe`。
-4. 安装完成后可通过桌面快捷方式启动 `Philia TUI` 或 `Philia WebUI`，或通过开始菜单 `Philia 更新` 执行原地更新。
+4. 安装完成后可通过桌面快捷方式启动 `Philia WebUI`、`Philia TUI` 或命令行（WinAppImg 便携版启动时提供 `WebUI`、`TUI`、`命令行` 三个按钮并默认进入 `WebUI`），或通过开始菜单 `Philia 更新` 执行原地更新。
 
 ## 相关链接
 

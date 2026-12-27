@@ -324,14 +324,6 @@ $InstallButton.Add_Click({
       }
       Move-Item -LiteralPath $AppTmpDir -Destination $AppDir
 
-      $StatusLabel.Text = "正在安装依赖..."
-      $ProgressBar.Value = 76
-      $ProgressForm.Refresh()
-      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "cd /app && pnpm i" | Write-Host
-      if ($LASTEXITCODE -ne 0) {
-        throw "安装依赖失败 (退出码: $LASTEXITCODE) 请检查控制台"
-      }
-
       $PluginDir = Join-Path $AppDir "plugin"
       $WebUiDir = Join-Path $PluginDir "Philia-WebUI"
       $WebUiTmpDir = Join-Path $PluginDir "Philia-WebUI.cloning"
@@ -355,6 +347,14 @@ $InstallButton.Add_Click({
         $LogLine = "[$(Get-Date -Format 'o')] Philia-WebUI clone failed from https://$SelectedURL/TRSSo/Philia-WebUI (exit $LASTEXITCODE)`n"
         [System.IO.File]::AppendAllText((Join-Path $LogDir "install.log"), $LogLine, (New-Object System.Text.UTF8Encoding($false)))
         Write-Host -Foreground Yellow "警告: 无法从 $SelectedURL 克隆 Philia-WebUI，已保留 Philia 目录并记录日志。"
+      }
+
+      $StatusLabel.Text = "正在安装依赖..."
+      $ProgressBar.Value = 76
+      $ProgressForm.Refresh()
+      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "cd /app && pnpm i" | Write-Host
+      if ($LASTEXITCODE -ne 0) {
+        throw "安装依赖失败 (退出码: $LASTEXITCODE) 请检查控制台"
       }
     }
 

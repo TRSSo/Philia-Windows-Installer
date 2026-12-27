@@ -33,6 +33,48 @@ const REPOS: &[&str] = &[
 ];
 const CROCKFORD_BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
+/// 启动对话框的三个选项按钮（默认进入 WebUI）
+pub const LAUNCH_OPTIONS: &[&str] = &["WebUI", "TUI", "命令行"];
+
+/// 默认选中及倒计时超时自动触发的按钮下标（0 = WebUI）
+pub const DEFAULT_LAUNCH_INDEX: usize = 0;
+
+/// 启动运行模式
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LaunchMode {
+  /// 启动 WebUI 管理面板并自动打开浏览器
+  WebUi,
+  /// 启动终端 TUI 界面
+  Tui,
+  /// 进入交互式命令行（fish）
+  Cli,
+}
+
+impl LaunchMode {
+  /// 将选项框返回的按钮下标映射为启动模式
+  pub fn from_index(index: usize) -> Option<Self> {
+    match index {
+      0 => Some(Self::WebUi),
+      1 => Some(Self::Tui),
+      2 => Some(Self::Cli),
+      _ => None,
+    }
+  }
+
+  /// 对应的 MSYS2 启动命令（不使用双引号，避免 `msys2_shell.cmd` 参数展开截断）
+  pub fn shell_script(self) -> &'static str {
+    match self {
+      Self::WebUi => {
+        "fastfetch; node . webui --open; CODE=$?; [ $CODE -eq 0 -o $CODE -eq 130 ] && exit 0; echo -n '启动失败！按回车键退出...'; read; exit $CODE"
+      }
+      Self::Tui => {
+        "fastfetch; node . tui; CODE=$?; [ $CODE -eq 0 -o $CODE -eq 130 ] && exit 0; echo -n '启动失败！按回车键退出...'; read; exit $CODE"
+      }
+      Self::Cli => "fish",
+    }
+  }
+}
+
 fn main() {
   // 1. 当前可执行文件所在文件夹；后续 git/node 都以此为工作目录
   let exe_dir = match env::current_exe()
@@ -68,27 +110,25 @@ fn main() {
     }
   }
 
-  // 3. 安装完成（或本来就存在）：3 秒后启动程序，按回车进入命令行
-  let text = "{} 秒后启动程序，按回车进入命令行";
-  match optionbox_countdown(
+  // 3. 安装完成（或本来就存在）：提供 WebUI、TUI、命令行 三个按钮，默认 3 秒后进入 WebUI
+  let text = "{} 秒后启动 WebUI";
+  let choice = optionbox_countdown(
     dialog::Icon::Info,
     "启动程序",
     &format!("即将启动 {APP}"),
     Some(text.replace("{}", "3").as_str()),
-    &["启动程序(&L)", "进入命令行(&C)"],
-    Some(1), // 默认按钮 = 进入命令行（回车/确定）
+    LAUNCH_OPTIONS,
+    Some(DEFAULT_LAUNCH_INDEX), // 默认按钮 = WebUI（回车/确定）
     true,
-    3, // 倒计时 3 秒
-    0, // 超时自动点击「启动程序」
+    3,                    // 倒计时 3 秒
+    DEFAULT_LAUNCH_INDEX, // 超时自动点击「WebUI」
     text,
-  ) {
-    Some(0) => {
-      start_msys2_shell(&exe_dir, "fastfetch; node . tui", app_dir);
-    } // 启动程序
-    Some(1) => {
-      start_msys2_shell(&exe_dir, "fish", app_dir);
-    } // 进入命令行
-    _ => {} // 取消/关闭 → 直接退出
+  );
+  if let Some(mode) = choice.and_then(LaunchMode::from_index) {
+    if mode == LaunchMode::WebUi {
+      bootstrap_webui_config(app_dir);
+    }
+    start_msys2_shell(&exe_dir, mode.shell_script(), app_dir);
   }
 }
 
@@ -224,23 +264,26 @@ fn install(exe_dir: &Path, app_dir: &Path) -> bool {
     let Some(idx) = src else { return false }; // 取消选择 → 放弃安装
 
     let repo = REPOS[idx];
-    let core_cmd = format!(
-      "git clone --depth 1 -b \"{BRANCH}\" \"{repo}/{OWNER}/{APP}\" \"{APP}\" && cd \"{APP}\" && pnpm i; CODE=$?; [ $CODE -eq 0 ] && exit 0; echo -n \"安装失败！按回车键退出...\"; read; exit $CODE"
+    // 先克隆核心仓库与可选 WebUI 插件，再统一执行 workspace `pnpm i` 安装全部依赖
+    let install_cmd = format!(
+      "git clone --depth 1 -b '{BRANCH}' '{repo}/{OWNER}/{APP}' '{APP}' && (git clone --depth 1 -b '{BRANCH}' '{repo}/{OWNER}/{WEBUI_APP}' '{APP}/plugin/{WEBUI_APP}' || rm -rf '{APP}/plugin/{WEBUI_APP}') && cd '{APP}' && pnpm i; CODE=$?; [ $CODE -eq 0 ] && exit 0; echo -n '安装失败！按回车键退出...'; read; exit $CODE"
     );
 
-    let err = match run_msys2_shell(exe_dir, &core_cmd) {
+    let err = match run_msys2_shell(exe_dir, &install_cmd) {
       Ok(()) => {
         if app_dir.exists() {
-          let webui_cmd = format!(
-            "git clone --depth 1 -b \"{BRANCH}\" \"{repo}/{OWNER}/{WEBUI_APP}\" \"{APP}/plugin/{WEBUI_APP}\""
-          );
-          if let Err(webui_err) = run_msys2_shell(exe_dir, &webui_cmd) {
+          if app_dir
+            .join("plugin")
+            .join(WEBUI_APP)
+            .join("package.json")
+            .exists()
+          {
+            bootstrap_webui_config(app_dir);
+          } else {
             append_install_log(
               app_dir,
-              &format!("{WEBUI_APP} clone failed from {repo}/{OWNER}/{WEBUI_APP}: {webui_err}"),
+              &format!("{WEBUI_APP} clone failed from {repo}/{OWNER}/{WEBUI_APP}"),
             );
-          } else {
-            bootstrap_webui_config(app_dir);
           }
           return true;
         } else {
@@ -327,5 +370,40 @@ fn start_msys2_shell(exe_dir: &Path, script: &str, cwd: &Path) -> bool {
     false
   } else {
     true
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn launch_options_expose_three_buttons_and_default_to_webui() {
+    assert_eq!(LAUNCH_OPTIONS, &["WebUI", "TUI", "命令行"]);
+    assert_eq!(DEFAULT_LAUNCH_INDEX, 0);
+    assert_eq!(
+      LaunchMode::from_index(DEFAULT_LAUNCH_INDEX),
+      Some(LaunchMode::WebUi)
+    );
+    assert_eq!(LaunchMode::from_index(1), Some(LaunchMode::Tui));
+    assert_eq!(LaunchMode::from_index(2), Some(LaunchMode::Cli));
+    assert_eq!(LaunchMode::from_index(3), None);
+  }
+
+  #[test]
+  fn launch_mode_scripts_match_expected_commands_without_double_quotes() {
+    assert!(
+      LaunchMode::WebUi
+        .shell_script()
+        .contains("node . webui --open")
+    );
+    assert!(LaunchMode::Tui.shell_script().contains("node . tui"));
+    assert_eq!(LaunchMode::Cli.shell_script(), "fish");
+    for mode in [LaunchMode::WebUi, LaunchMode::Tui, LaunchMode::Cli] {
+      assert!(
+        !mode.shell_script().contains('"'),
+        "{mode:?} 脚本不应包含双引号"
+      );
+    }
   }
 }
