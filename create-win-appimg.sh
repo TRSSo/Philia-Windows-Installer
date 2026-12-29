@@ -18,12 +18,12 @@ cd "$(dirname "$0")"
 # 神秘 Windows 执行 runner.exe 会弹出 Gameing Overlay
 cp -f runner/target/release/runner.exe "$INPUT/run.exe"
 URL="https://github.com/TRSSo/win-appimg/releases/download"
-CHECKSUM="f9ea0769ebf372873ffdf438d403cfb4ecf49617c1d57aa605dfc784a8cd11ef"
+CHECKSUM="f8a9410d2734dda4373935fea1418be8f9b29d2985c737c11bb34101701437f4"
 NAME="win-appimg-cli-windows-x64.exe"
 mkdir -p _cache
 BASE="_cache/$NAME"
 if [ ! -f "$BASE" ]; then
-  geturl "$URL/v0.0.4/$NAME" -o "$BASE"
+  geturl "$URL/v0.0.5/$NAME" -o "$BASE"
 fi
 echo "$CHECKSUM $BASE" | sha256sum --quiet --check
 "$BASE" "$INPUT" "$OUTPUT" -- run.exe
