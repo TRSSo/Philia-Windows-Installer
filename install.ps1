@@ -222,13 +222,13 @@ $InstallButton.Add_Click({
 
   # 检查目标文件夹是否已存在，如果存在则询问是否覆盖、保留数据
   $KeepDataResult = $null
-  if (Test-Path $DestinationPath) {
+  if (Test-Path -LiteralPath $DestinationPath) {
     $MsgResult = [System.Windows.Forms.MessageBox]::Show("目标文件夹已存在，是否覆盖？", "警告", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
     if ($MsgResult -eq [System.Windows.Forms.DialogResult]::No) {
       return # 用户选择不覆盖，取消操作
     }
 
-    if (Test-Path (Join-Path $DestinationPath "app") -Type Container) {
+    if (Test-Path -LiteralPath (Join-Path $DestinationPath "app") -PathType Container) {
       $KeepDataResult = [System.Windows.Forms.MessageBox]::Show("是否保留数据？", "警告", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
     }
   }
@@ -279,11 +279,13 @@ $InstallButton.Add_Click({
   $ErrorActionPreference = "Stop"
   # 执行安装
   try {
-    if (Test-Path $DestinationPath) {
+    if (Test-Path -LiteralPath $DestinationPath) {
       if ($KeepDataResult -eq [System.Windows.Forms.DialogResult]::Yes) {
-        Get-ChildItem -Path $DestinationPath -Exclude "app" | Remove-Item -Recurse -Force
+        Get-ChildItem -LiteralPath $DestinationPath -Force | Where-Object { $_.Name -ne "app" } | ForEach-Object {
+          Remove-Item -LiteralPath $_.FullName -Recurse -Force
+        }
       } else {
-        Remove-Item -Path $DestinationPath -Recurse -Force
+        Remove-Item -LiteralPath $DestinationPath -Recurse -Force
       }
     }
 
@@ -307,43 +309,23 @@ $InstallButton.Add_Click({
     if ($SelectedURL) {
       $Msys2Shell = Join-Path $DestinationPath "msys2_shell.cmd"
       $AppDir = Join-Path $DestinationPath "app"
-      $AppTmpDir = Join-Path $DestinationPath "app.cloning"
-      if (Test-Path $AppTmpDir) {
-        Remove-Item -LiteralPath $AppTmpDir -Recurse -Force
-      }
-      Write-Host "正在从 https://$SelectedURL/TRSSo/Philia 克隆 (分支: lib)..."
-      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia /app.cloning" | Write-Host
-      if ($LASTEXITCODE -ne 0 -or -not (Test-Path $AppTmpDir)) {
-        if (Test-Path $AppTmpDir) {
-          Remove-Item -LiteralPath $AppTmpDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
-        throw "克隆 Philia 失败（源: $SelectedURL，退出码: $LASTEXITCODE）"
-      }
-      if (Test-Path $AppDir) {
+      if (Test-Path -LiteralPath $AppDir) {
         Remove-Item -LiteralPath $AppDir -Recurse -Force
       }
-      Move-Item -LiteralPath $AppTmpDir -Destination $AppDir
+      Write-Host "正在从 https://$SelectedURL/TRSSo/Philia 克隆 (分支: lib)..."
+      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia /app" | Write-Host
+      if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $AppDir)) {
+        throw "克隆 Philia 失败（源: $SelectedURL，退出码: $LASTEXITCODE）"
+      }
 
       $PluginDir = Join-Path $AppDir "plugin"
       $WebUiDir = Join-Path $PluginDir "Philia-WebUI"
-      $WebUiTmpDir = Join-Path $PluginDir "Philia-WebUI.cloning"
-      New-Item -Path $PluginDir -ItemType Directory -Force | Out-Null
-      if (Test-Path $WebUiTmpDir) {
-        Remove-Item -LiteralPath $WebUiTmpDir -Recurse -Force
-      }
+      [System.IO.Directory]::CreateDirectory($PluginDir) | Out-Null
       Write-Host "正在从 https://$SelectedURL/TRSSo/Philia-WebUI 克隆 (分支: lib)..."
-      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia-WebUI /app/plugin/Philia-WebUI.cloning" | Write-Host
-      if ($LASTEXITCODE -eq 0 -and (Test-Path $WebUiTmpDir)) {
-        if (Test-Path $WebUiDir) {
-          Remove-Item -LiteralPath $WebUiDir -Recurse -Force
-        }
-        Move-Item -LiteralPath $WebUiTmpDir -Destination $WebUiDir
-      } else {
-        if (Test-Path $WebUiTmpDir) {
-          Remove-Item -LiteralPath $WebUiTmpDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
+      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia-WebUI /app/plugin/Philia-WebUI" | Write-Host
+      if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $WebUiDir)) {
         $LogDir = Join-Path $AppDir "Log"
-        New-Item -Path $LogDir -ItemType Directory -Force | Out-Null
+        [System.IO.Directory]::CreateDirectory($LogDir) | Out-Null
         $LogLine = "[$(Get-Date -Format 'o')] Philia-WebUI clone failed from https://$SelectedURL/TRSSo/Philia-WebUI (exit $LASTEXITCODE)`n"
         [System.IO.File]::AppendAllText((Join-Path $LogDir "install.log"), $LogLine, (New-Object System.Text.UTF8Encoding($false)))
         Write-Host -Foreground Yellow "警告: 无法从 $SelectedURL 克隆 Philia-WebUI，已保留 Philia 目录并记录日志。"
@@ -358,12 +340,12 @@ $InstallButton.Add_Click({
       }
     }
 
-    if ($BootstrapWebUi -and (Test-Path (Join-Path $DestinationPath "app\plugin\Philia-WebUI\package.json"))) {
+    if ($BootstrapWebUi -and (Test-Path -LiteralPath (Join-Path $DestinationPath "app\plugin\Philia-WebUI\package.json"))) {
       $WebUiConfigDir = Join-Path $DestinationPath "app\Project\WebUI"
       $WebUiConfigPath = Join-Path $WebUiConfigDir "config.yml"
       $LegacyWebUiConfigPath = Join-Path $DestinationPath "app\Project\App\WebUI\config.yml"
-      if (-not (Test-Path $WebUiConfigPath) -and -not (Test-Path $LegacyWebUiConfigPath)) {
-        New-Item -Path $WebUiConfigDir -ItemType Directory -Force | Out-Null
+      if (-not (Test-Path -LiteralPath $WebUiConfigPath) -and -not (Test-Path -LiteralPath $LegacyWebUiConfigPath)) {
+        [System.IO.Directory]::CreateDirectory($WebUiConfigDir) | Out-Null
         $Rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
         try {
           $TokenBytes = New-Object byte[] 16
@@ -441,22 +423,22 @@ $InstallButton.Add_Click({
     $DestinationName = Split-Path -Path $DestinationPath -Leaf
     $StartMenu = Join-Path (Join-Path ([System.Environment]::GetFolderPath("StartMenu")) "Programs") $DestinationName
     $Desktop = [System.Environment]::GetFolderPath("Desktop")
-    New-Item -Path $StartMenu -ItemType Directory -Force
+    [System.IO.Directory]::CreateDirectory($StartMenu) | Out-Null
     $UninstallCommand = "/c rd /s ""$DestinationPath""||exit&rd /s /q ""$StartMenu"""
 
     $File = Join-Path $Desktop ($DestinationName + " TUI.lnk")
     [Shortcut]::Save($File, (Join-Path $DestinationPath "tui.cmd"), $null, $null)
     $UninstallCommand += "&del /f /s /q ""$File"""
-    Copy-Item -Path $File -Destination $StartMenu
+    Copy-Item -LiteralPath $File -Destination $StartMenu
 
-    if (Test-Path (Join-Path $DestinationPath "webui.cmd")) {
+    if (Test-Path -LiteralPath (Join-Path $DestinationPath "webui.cmd")) {
       $WebUiLink = Join-Path $Desktop ($DestinationName + " WebUI.lnk")
       [Shortcut]::Save($WebUiLink, (Join-Path $DestinationPath "webui.cmd"), $null, $null)
       $UninstallCommand += " ""$WebUiLink"""
-      Copy-Item -Path $WebUiLink -Destination $StartMenu
+      Copy-Item -LiteralPath $WebUiLink -Destination $StartMenu
     }
 
-    if (Test-Path (Join-Path $DestinationPath "update.cmd")) {
+    if (Test-Path -LiteralPath (Join-Path $DestinationPath "update.cmd")) {
       $UpdateLink = Join-Path $StartMenu ($DestinationName + " 更新.lnk")
       [Shortcut]::Save($UpdateLink, (Join-Path $DestinationPath "update.cmd"), $null, $DestinationPath)
     }
@@ -465,7 +447,7 @@ $InstallButton.Add_Click({
     [Shortcut]::Save($File, (Join-Path $DestinationPath "msys2_shell.cmd"),
       "-defterm -here -no-start -ucrt64 -c fish", (Join-Path $DestinationPath "app"))
     $UninstallCommand += " ""$File"""
-    Copy-Item -Path $File -Destination $StartMenu
+    Copy-Item -LiteralPath $File -Destination $StartMenu
 
     $File = Join-Path $StartMenu ("卸载 " + $DestinationName + ".lnk")
     [Shortcut]::Save($File, (Join-Path $env:SystemRoot "System32\cmd.exe"), $UninstallCommand, $null)
@@ -479,13 +461,15 @@ $InstallButton.Add_Click({
     $DoneButton = New-Object System.Windows.Forms.Button
     $DoneButton.Text = "完成"
   } catch {
-    if (Test-Path $DestinationPath) {
+    if (Test-Path -LiteralPath $DestinationPath) {
       $StatusLabel.Text = "正在清理文件..."
       $ProgressForm.Refresh()
       if ($KeepDataResult -eq [System.Windows.Forms.DialogResult]::Yes) {
-        Get-ChildItem -Path $DestinationPath -Exclude "app" | Remove-Item -Recurse -Force -ErrorAction Continue
+        Get-ChildItem -LiteralPath $DestinationPath -Force -ErrorAction Continue | Where-Object { $_.Name -ne "app" } | ForEach-Object {
+          Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Continue
+        }
       } else {
-        Remove-Item -Path $DestinationPath -Recurse -Force -ErrorAction Continue
+        Remove-Item -LiteralPath $DestinationPath -Recurse -Force -ErrorAction Continue
       }
     }
 
