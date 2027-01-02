@@ -59,91 +59,6 @@ public static class Shortcut {
 }
 '@
 
-# 路径规范化与安全目标目录校验
-function Resolve-NormalizedInstallPath {
-  param([string]$RawPath)
-  if ([string]::IsNullOrWhiteSpace($RawPath)) { return $null }
-  $Trimmed = $RawPath.Trim()
-  if (-not [System.IO.Path]::IsPathRooted($Trimmed)) { return $null }
-  try {
-    $Full = [System.IO.Path]::GetFullPath($Trimmed)
-  } catch {
-    return $null
-  }
-  $Root = [System.IO.Path]::GetPathRoot($Full)
-  if ($Full.Length -gt $Root.Length) {
-    $Full = $Full.TrimEnd('\', '/')
-  }
-  return $Full
-}
-
-function Test-IsPhiliaInstallDir {
-  param([string]$DirPath)
-  if ([string]::IsNullOrWhiteSpace($DirPath)) { return $false }
-  foreach ($Marker in @("msys2_shell.cmd", "tui.cmd", "webui.cmd", "app\package.json")) {
-    if (Test-Path -LiteralPath (Join-Path $DirPath $Marker)) {
-      return $true
-    }
-  }
-  return $false
-}
-
-function Test-SafeInstallDestination {
-  param([string]$RawPath)
-  $Full = Resolve-NormalizedInstallPath $RawPath
-  if (-not $Full) {
-    return @{ Ok = $false; Reason = "安装路径必须为有效的绝对路径。" }
-  }
-  $Root = [System.IO.Path]::GetPathRoot($Full)
-  if ($Full -ieq $Root) {
-    return @{ Ok = $false; Reason = "禁止直接安装到磁盘根目录：$Full" }
-  }
-
-  $ProtectedDirs = New-Object System.Collections.Generic.List[string]
-  foreach ($Candidate in @(
-    $env:SystemRoot,
-    $env:WINDIR,
-    $env:ProgramFiles,
-    ${env:ProgramFiles(x86)},
-    $env:ProgramData,
-    $env:USERPROFILE,
-    $env:APPDATA,
-    $env:LOCALAPPDATA,
-    $env:OneDrive,
-    $env:OneDriveConsumer,
-    $env:OneDriveCommercial,
-    [System.Environment]::GetFolderPath("Desktop"),
-    [System.Environment]::GetFolderPath("MyDocuments"),
-    [System.Environment]::GetFolderPath("MyMusic"),
-    [System.Environment]::GetFolderPath("MyPictures"),
-    [System.Environment]::GetFolderPath("MyVideos"),
-    (Join-Path $env:USERPROFILE "Downloads")
-  )) {
-    $Norm = Resolve-NormalizedInstallPath $Candidate
-    if ($Norm) {
-      $ProtectedDirs.Add($Norm)
-    }
-  }
-
-  $FullSep = $Full.TrimEnd('\', '/') + '\'
-  foreach ($Prot in $ProtectedDirs) {
-    if ($Full -ieq $Prot) {
-      return @{ Ok = $false; Reason = "禁止直接安装到系统或个人目录根部：$Full" }
-    }
-    # 拒绝包含系统关键目录（如 Windows / ProgramFiles / ProgramData）的父目录
-    if ($Prot -ieq (Resolve-NormalizedInstallPath $env:SystemRoot) -or
-        $Prot -ieq (Resolve-NormalizedInstallPath $env:ProgramFiles) -or
-        $Prot -ieq (Resolve-NormalizedInstallPath ${env:ProgramFiles(x86)}) -or
-        $Prot -ieq (Resolve-NormalizedInstallPath $env:ProgramData)) {
-      if ($Prot.StartsWith($FullSep, [System.StringComparison]::OrdinalIgnoreCase)) {
-        return @{ Ok = $false; Reason = "安装路径不能是系统关键目录的父目录：$Full" }
-      }
-    }
-  }
-
-  return @{ Ok = $true; Path = $Full }
-}
-
 # 源选择窗口
 function Show-SourceSelectionDialog {
   $SourceForm = New-Object System.Windows.Forms.Form
@@ -296,13 +211,7 @@ $InstallButton.Size = New-Object System.Drawing.Size(80, 30)
 
 # 绑定点击事件（核心逻辑）
 $InstallButton.Add_Click({
-  $PathCheck = Test-SafeInstallDestination $TextBox.Text
-  if (-not $PathCheck.Ok) {
-    [System.Windows.Forms.MessageBox]::Show($PathCheck.Reason, "路径无效", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
-    return
-  }
-  $DestinationPath = $PathCheck.Path
-  $TextBox.Text = $DestinationPath
+  $DestinationPath = $TextBox.Text
 
   if ($DestinationPath -match '[^\x00-\x7F]')  {
     $MsgResult = [System.Windows.Forms.MessageBox]::Show("路径包含特殊字符，可能会导致问题，是否继续？", "警告", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
@@ -311,42 +220,9 @@ $InstallButton.Add_Click({
     }
   }
 
-  # 检查目标文件夹是否已存在；拒绝覆盖非 Philia 非空目录
+  # 检查目标文件夹是否已存在，如果存在则询问是否覆盖、保留数据
   $KeepDataResult = $null
-  $HadExistingInstall = $false
   if (Test-Path -LiteralPath $DestinationPath) {
-    $ExistingItems = @(Get-ChildItem -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue)
-    if ($ExistingItems.Count -gt 0 -and -not (Test-IsPhiliaInstallDir $DestinationPath)) {
-      $SuggestedPath = Join-Path $DestinationPath $SourceFolderName
-      $SwitchResult = [System.Windows.Forms.MessageBox]::Show(
-        "目标目录已存在其他文件，且不是有效的 Philia 安装目录，拒绝直接覆盖。`n是否自动切换到子目录？`n$SuggestedPath",
-        "安全警告",
-        [System.Windows.Forms.MessageBoxButtons]::YesNo,
-        [System.Windows.Forms.MessageBoxIcon]::Warning
-      )
-      if ($SwitchResult -eq [System.Windows.Forms.DialogResult]::Yes) {
-        $SuggestedCheck = Test-SafeInstallDestination $SuggestedPath
-        if (-not $SuggestedCheck.Ok) {
-          [System.Windows.Forms.MessageBox]::Show($SuggestedCheck.Reason, "路径无效", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
-          return
-        }
-        $DestinationPath = $SuggestedCheck.Path
-        $TextBox.Text = $DestinationPath
-        if (Test-Path -LiteralPath $DestinationPath) {
-          $SubItems = @(Get-ChildItem -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue)
-          if ($SubItems.Count -gt 0 -and -not (Test-IsPhiliaInstallDir $DestinationPath)) {
-            [System.Windows.Forms.MessageBox]::Show("子目录也包含非 Philia 文件，请选择一个空的专用目录：$DestinationPath", "安全警告", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
-            return
-          }
-        }
-      } else {
-        return
-      }
-    }
-  }
-
-  if (Test-Path -LiteralPath $DestinationPath) {
-    $HadExistingInstall = $true
     $MsgResult = [System.Windows.Forms.MessageBox]::Show("目标文件夹已存在，是否覆盖？", "警告", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
     if ($MsgResult -eq [System.Windows.Forms.DialogResult]::No) {
       return # 用户选择不覆盖，取消操作
@@ -390,7 +266,7 @@ $InstallButton.Add_Click({
 
   # 状态标签
   $StatusLabel = New-Object System.Windows.Forms.Label
-  $StatusLabel.Text = "正在准备暂存目录..."
+  $StatusLabel.Text = "正在清理文件..."
   $StatusLabel.Location = New-Object System.Drawing.Point(20, 60)
   $StatusLabel.Size = New-Object System.Drawing.Size(300, 40)
   $ProgressForm.Controls.Add($StatusLabel)
@@ -401,80 +277,55 @@ $InstallButton.Add_Click({
 
   $OriginalErrorAction = $ErrorActionPreference
   $ErrorActionPreference = "Stop"
-  $StagingPath = "$DestinationPath.installing-$PID"
-  $BackupPath = "$DestinationPath.backup-$PID"
-  $MovedToBackup = $false
-  $MovedAppFromBackup = $false
-  $SwappedIn = $false
-
-  # 执行暂存安装与原子切换
+  # 执行安装
   try {
-    if (Test-Path -LiteralPath $StagingPath) {
-      Remove-Item -LiteralPath $StagingPath -Recurse -Force
-    }
-    if (Test-Path -LiteralPath $BackupPath) {
-      Remove-Item -LiteralPath $BackupPath -Recurse -Force
+    if (Test-Path -LiteralPath $DestinationPath) {
+      if ($KeepDataResult -eq [System.Windows.Forms.DialogResult]::Yes) {
+        Get-ChildItem -LiteralPath $DestinationPath -Force | Where-Object { $_.Name -ne "app" } | ForEach-Object {
+          Remove-Item -LiteralPath $_.FullName -Recurse -Force
+        }
+      } else {
+        Remove-Item -LiteralPath $DestinationPath -Recurse -Force
+      }
     }
 
     $StatusLabel.Text = "正在释放文件..."
     $ProgressBar.Value = 10
     $ProgressForm.Refresh()
-    & (Join-Path . 7z.exe) x ("-o" + $StagingPath) pkg.7z | Write-Host
+    & (Join-Path . 7z.exe) x ("-o" + $DestinationPath) pkg.7z | Write-Host
     if ($LASTEXITCODE -ne 0) {
       throw "释放错误 ($LASTEXITCODE) 请检查控制台"
     }
-
-    # 保留数据模式下不递归复制 app/node_modules（避免破坏 pnpm NTFS 目录联接），在最终原子切换阶段直接移动保留
 
     $StatusLabel.Text = "正在安装程序..."
     $ProgressBar.Value = 40
     $ProgressForm.Refresh()
     $Msys2Command = '"pacman -Scc --noconfirm"'
-    & (Join-Path $StagingPath "msys2_shell.cmd") -defterm -here -no-start -ucrt64 -c $Msys2Command | Write-Host
+    & (Join-Path $DestinationPath "msys2_shell.cmd") -defterm -here -no-start -ucrt64 -c $Msys2Command | Write-Host
 
     $StatusLabel.Text = "正在安装项目..."
     $ProgressBar.Value = 70
     $ProgressForm.Refresh()
     if ($SelectedURL) {
-      $Msys2Shell = Join-Path $StagingPath "msys2_shell.cmd"
-      $AppDir = Join-Path $StagingPath "app"
-      $AppTmpDir = Join-Path $StagingPath "app.cloning"
-      if (Test-Path -LiteralPath $AppTmpDir) {
-        Remove-Item -LiteralPath $AppTmpDir -Recurse -Force
-      }
-      Write-Host "正在从 https://$SelectedURL/TRSSo/Philia 克隆 (分支: lib)..."
-      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia /app.cloning" | Write-Host
-      if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $AppTmpDir)) {
-        if (Test-Path -LiteralPath $AppTmpDir) {
-          Remove-Item -LiteralPath $AppTmpDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
-        throw "克隆 Philia 失败（源: $SelectedURL，退出码: $LASTEXITCODE）"
-      }
+      $Msys2Shell = Join-Path $DestinationPath "msys2_shell.cmd"
+      $AppDir = Join-Path $DestinationPath "app"
       if (Test-Path -LiteralPath $AppDir) {
         Remove-Item -LiteralPath $AppDir -Recurse -Force
       }
-      Move-Item -LiteralPath $AppTmpDir -Destination $AppDir
+      Write-Host "正在从 https://$SelectedURL/TRSSo/Philia 克隆 (分支: lib)..."
+      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia /app" | Write-Host
+      if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $AppDir)) {
+        throw "克隆 Philia 失败（源: $SelectedURL，退出码: $LASTEXITCODE）"
+      }
 
       $PluginDir = Join-Path $AppDir "plugin"
       $WebUiDir = Join-Path $PluginDir "Philia-WebUI"
-      $WebUiTmpDir = Join-Path $PluginDir "Philia-WebUI.cloning"
-      New-Item -Path $PluginDir -ItemType Directory -Force | Out-Null
-      if (Test-Path -LiteralPath $WebUiTmpDir) {
-        Remove-Item -LiteralPath $WebUiTmpDir -Recurse -Force
-      }
+      [System.IO.Directory]::CreateDirectory($PluginDir) | Out-Null
       Write-Host "正在从 https://$SelectedURL/TRSSo/Philia-WebUI 克隆 (分支: lib)..."
-      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia-WebUI /app/plugin/Philia-WebUI.cloning" | Write-Host
-      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $WebUiTmpDir)) {
-        if (Test-Path -LiteralPath $WebUiDir) {
-          Remove-Item -LiteralPath $WebUiDir -Recurse -Force
-        }
-        Move-Item -LiteralPath $WebUiTmpDir -Destination $WebUiDir
-      } else {
-        if (Test-Path -LiteralPath $WebUiTmpDir) {
-          Remove-Item -LiteralPath $WebUiTmpDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
+      & $Msys2Shell -defterm -here -no-start -ucrt64 -c "git clone --depth 1 -b lib https://$SelectedURL/TRSSo/Philia-WebUI /app/plugin/Philia-WebUI" | Write-Host
+      if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $WebUiDir)) {
         $LogDir = Join-Path $AppDir "Log"
-        New-Item -Path $LogDir -ItemType Directory -Force | Out-Null
+        [System.IO.Directory]::CreateDirectory($LogDir) | Out-Null
         $LogLine = "[$(Get-Date -Format 'o')] Philia-WebUI clone failed from https://$SelectedURL/TRSSo/Philia-WebUI (exit $LASTEXITCODE)`n"
         [System.IO.File]::AppendAllText((Join-Path $LogDir "install.log"), $LogLine, (New-Object System.Text.UTF8Encoding($false)))
         Write-Host -Foreground Yellow "警告: 无法从 $SelectedURL 克隆 Philia-WebUI，已保留 Philia 目录并记录日志。"
@@ -489,12 +340,12 @@ $InstallButton.Add_Click({
       }
     }
 
-    if ($BootstrapWebUi -and (Test-Path -LiteralPath (Join-Path $StagingPath "app\plugin\Philia-WebUI\package.json"))) {
-      $WebUiConfigDir = Join-Path $StagingPath "app\Project\WebUI"
+    if ($BootstrapWebUi -and (Test-Path -LiteralPath (Join-Path $DestinationPath "app\plugin\Philia-WebUI\package.json"))) {
+      $WebUiConfigDir = Join-Path $DestinationPath "app\Project\WebUI"
       $WebUiConfigPath = Join-Path $WebUiConfigDir "config.yml"
-      $LegacyWebUiConfigPath = Join-Path $StagingPath "app\Project\App\WebUI\config.yml"
+      $LegacyWebUiConfigPath = Join-Path $DestinationPath "app\Project\App\WebUI\config.yml"
       if (-not (Test-Path -LiteralPath $WebUiConfigPath) -and -not (Test-Path -LiteralPath $LegacyWebUiConfigPath)) {
-        New-Item -Path $WebUiConfigDir -ItemType Directory -Force | Out-Null
+        [System.IO.Directory]::CreateDirectory($WebUiConfigDir) | Out-Null
         $Rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
         try {
           $TokenBytes = New-Object byte[] 16
@@ -551,7 +402,7 @@ $InstallButton.Add_Click({
       $StatusLabel.Text = "正在下载 philia-rs..."
       $ProgressBar.Value = 82
       $ProgressForm.Refresh()
-      $RsDest = Join-Path $StagingPath "philia-rs.exe"
+      $RsDest = Join-Path $DestinationPath "philia-rs.exe"
       if ($SelectedURL -eq "gitlab.com") {
         $RsUrl = "https://gitlab.com/TRSSo/philia-rs/-/releases/permalink/latest/downloads/philia-rs-windows-x64.exe"
       } else {
@@ -566,35 +417,14 @@ $InstallButton.Add_Click({
       }
     }
 
-    $StatusLabel.Text = "正在切换安装目录..."
-    $ProgressBar.Value = 86
-    $ProgressForm.Refresh()
-    if (Test-Path -LiteralPath $DestinationPath) {
-      Move-Item -LiteralPath $DestinationPath -Destination $BackupPath
-      $MovedToBackup = $true
-    }
-    if ($MovedToBackup -and ($KeepDataResult -eq [System.Windows.Forms.DialogResult]::Yes)) {
-      $BackupAppDir = Join-Path $BackupPath "app"
-      if (Test-Path -LiteralPath $BackupAppDir -PathType Container) {
-        $StagedAppDir = Join-Path $StagingPath "app"
-        if (Test-Path -LiteralPath $StagedAppDir) {
-          Remove-Item -LiteralPath $StagedAppDir -Recurse -Force
-        }
-        Move-Item -LiteralPath $BackupAppDir -Destination $StagedAppDir
-        $MovedAppFromBackup = $true
-      }
-    }
-    Move-Item -LiteralPath $StagingPath -Destination $DestinationPath
-    $SwappedIn = $true
-
     $StatusLabel.Text = "正在创建快捷方式..."
     $ProgressBar.Value = 90
     $ProgressForm.Refresh()
     $DestinationName = Split-Path -Path $DestinationPath -Leaf
     $StartMenu = Join-Path (Join-Path ([System.Environment]::GetFolderPath("StartMenu")) "Programs") $DestinationName
     $Desktop = [System.Environment]::GetFolderPath("Desktop")
-    New-Item -Path $StartMenu -ItemType Directory -Force
-    $UninstallCommand = "/c (if exist ""$DestinationPath\msys2_shell.cmd"" (rd /s ""$DestinationPath"") else if exist ""$DestinationPath\app\package.json"" (rd /s ""$DestinationPath"") else (exit /b 1))||exit&rd /s /q ""$StartMenu"""
+    [System.IO.Directory]::CreateDirectory($StartMenu) | Out-Null
+    $UninstallCommand = "/c rd /s ""$DestinationPath""||exit&rd /s /q ""$StartMenu"""
 
     $File = Join-Path $Desktop ($DestinationName + " TUI.lnk")
     [Shortcut]::Save($File, (Join-Path $DestinationPath "tui.cmd"), $null, $null)
@@ -622,10 +452,6 @@ $InstallButton.Add_Click({
     $File = Join-Path $StartMenu ("卸载 " + $DestinationName + ".lnk")
     [Shortcut]::Save($File, (Join-Path $env:SystemRoot "System32\cmd.exe"), $UninstallCommand, $null)
 
-    if ($MovedToBackup -and (Test-Path -LiteralPath $BackupPath)) {
-      Remove-Item -LiteralPath $BackupPath -Recurse -Force -ErrorAction Continue
-    }
-
     $ProgressForm.Text = "安装成功"
     $StatusLabel.Text = "程序已成功安装到：$DestinationPath"
     $ProgressBar.Style = [System.Windows.Forms.ProgressBarStyle]::Continuous
@@ -635,27 +461,16 @@ $InstallButton.Add_Click({
     $DoneButton = New-Object System.Windows.Forms.Button
     $DoneButton.Text = "完成"
   } catch {
-    $StatusLabel.Text = "正在回滚文件..."
-    $ProgressForm.Refresh()
-    if ($MovedToBackup -and $MovedAppFromBackup -and (Test-Path -LiteralPath $BackupPath)) {
-      $BackupAppRestore = Join-Path $BackupPath "app"
-      $ActiveOrStagedApp = if ($SwappedIn) { Join-Path $DestinationPath "app" } else { Join-Path $StagingPath "app" }
-      if (-not (Test-Path -LiteralPath $BackupAppRestore) -and (Test-Path -LiteralPath $ActiveOrStagedApp)) {
-        Move-Item -LiteralPath $ActiveOrStagedApp -Destination $BackupAppRestore -ErrorAction Continue
-      }
-    }
-    if (Test-Path -LiteralPath $StagingPath) {
-      Remove-Item -LiteralPath $StagingPath -Recurse -Force -ErrorAction Continue
-    }
-    if ($MovedToBackup -and (Test-Path -LiteralPath $BackupPath)) {
-      if ($SwappedIn -and (Test-Path -LiteralPath $DestinationPath)) {
+    if (Test-Path -LiteralPath $DestinationPath) {
+      $StatusLabel.Text = "正在清理文件..."
+      $ProgressForm.Refresh()
+      if ($KeepDataResult -eq [System.Windows.Forms.DialogResult]::Yes) {
+        Get-ChildItem -LiteralPath $DestinationPath -Force -ErrorAction Continue | Where-Object { $_.Name -ne "app" } | ForEach-Object {
+          Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Continue
+        }
+      } else {
         Remove-Item -LiteralPath $DestinationPath -Recurse -Force -ErrorAction Continue
       }
-      if (-not (Test-Path -LiteralPath $DestinationPath)) {
-        Move-Item -LiteralPath $BackupPath -Destination $DestinationPath -ErrorAction Continue
-      }
-    } elseif (-not $HadExistingInstall -and $SwappedIn -and (Test-Path -LiteralPath $DestinationPath)) {
-      Remove-Item -LiteralPath $DestinationPath -Recurse -Force -ErrorAction Continue
     }
 
     # 捕获错误并显示
